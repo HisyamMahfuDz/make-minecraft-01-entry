@@ -1,157 +1,127 @@
-// Living blocks. A planted seed becomes a bloomtree over 20-40 seconds: first a
-// sprout, then a bough rising block by block, then a canopy, then pink petal
-// blooms whose seeds you can harvest. Growth is deterministic per plant, so the
-// same seed and spot always makes the same tree.
+// The twist. A seed planted on soil or grass becomes a seedling block, then
+// grows in four visible stages into a climbable bloomwood tree with a canopy
+// and bloom pods that can be harvested for more seeds.
 
-import { CONFIG } from './config.js';
-import { AIR, GRASS, SOIL, WOOD, LEAF, BLOOM } from './blocks.js';
-import { Rng, hashString } from './random.js';
-
-const isSoil = (id) => id === GRASS || id === SOIL;
+import { RULES } from './config.js';
+import { BLOCKS } from './blocks.js';
+import { makeRng } from './random.js';
 
 export class Growth {
   constructor(world, hooks = {}) {
     this.world = world;
-    this.trees = [];
     this.hooks = hooks;
-    this.counter = 0;
-  }
-
-  setWorld(world) {
-    this.world = world;
     this.trees = [];
   }
 
-  // Plant at the top face of the soil block (x,y,z); the seed sits at y+1.
-  plant(x, y, z) {
-    if (!isSoil(this.world.get(x, y, z))) return null;
-    if (this.world.get(x, y + 1, z) !== AIR) return null;
-    if (this.spaceTooSmall(x, y, z)) return null;
+  treeAt(x, y, z) {
+    return this.trees.find((tree) => tree.x === x && tree.y === y && tree.z === z) ?? null;
+  }
 
-    this.counter++;
-    const rng = new Rng(hashString(`bloom:${this.world.seed}:${x}:${y}:${z}:${this.counter}`));
-    const height = rng.int(4, 7);
-    const duration = rng.float(CONFIG.growMin, CONFIG.growMax);
-    const placements = [];
-
-    // Trunk, one bough per placement, climbing from the soil upwards.
-    for (let i = 1; i <= height; i++) {
-      placements.push({
-        x,
-        y: y + i,
-        z,
-        id: WOOD,
-        at: duration * (0.06 + 0.5 * (i / height)),
-        kind: 'trunk',
-      });
-    }
-
-    // Canopy: a loose two-block-wide crown around the trunk top, plus a cap.
-    const topY = y + height;
-    const canopy = [];
-    for (let dy = -1; dy <= 2; dy++) {
-      const radius = dy === 2 ? 1 : 2;
-      for (let dx = -radius; dx <= radius; dx++) {
-        for (let dz = -radius; dz <= radius; dz++) {
-          if (dx === 0 && dz === 0) continue;
-          const d = Math.hypot(dx, dz);
-          if (d > radius + 0.3) continue;
-          const keep = dy === 2 ? rng.chance(0.8) : rng.chance(0.92 - d * 0.18);
-          if (!keep) continue;
-          const spot = { x: x + dx, y: topY + dy, z: z + dz, id: LEAF, kind: 'leaf' };
-          canopy.push(spot);
-          placements.push({ ...spot, at: duration * (0.62 + 0.2 * rng.float(0, 1)) });
-        }
-      }
-    }
-
-    // Petal blooms growing out of the crown: the harvestable seed pods.
-    const bloomCount = rng.int(3, 5);
-    const shuffled = canopy.filter((spot) => Math.abs(spot.y - topY) <= 1).sort(() => rng.float(0, 1) - 0.5);
-    for (let i = 0; i < bloomCount && i < shuffled.length; i++) {
-      const spot = shuffled[i];
-      placements.push({
-        x: spot.x,
-        y: spot.y,
-        z: spot.z,
-        id: BLOOM,
-        at: duration * (0.86 + 0.12 * rng.float(0, 1)),
-        kind: 'bloom',
-      });
-    }
-
-    placements.sort((a, b) => a.at - b.at);
-
+  plantAt(x, y, z, duration) {
+    if (!this.world.isPlantableAt(x, y, z)) return null;
+    if (this.treeAt(x, y, z)) return null;
+    const rng = makeRng(((x * 73856093) ^ (z * 19349663) ^ (y * 83492791) ^ this.world.seed) >>> 0);
+    const height = RULES.minTree + Math.floor(rng() * (RULES.maxTree - RULES.minTree + 1));
+    const span = duration ?? RULES.growMin + rng() * (RULES.growMax - RULES.growMin);
     const tree = {
-      x,
-      y,
-      z,
-      age: 0,
-      duration,
+      x, y, z,
       height,
-      placements,
-      next: 0,
-      complete: false,
-      lastChime: -10,
-      seed: rng.seed,
-      full: false,
+      duration: span,
+      t: 0,
+      stage: 0,
+      rng,
+      bloom: 0,
     };
+    this.world.set(x, y + 1, z, BLOCKS.seed);
     this.trees.push(tree);
     this.hooks.onPlant?.(tree);
     return tree;
   }
 
-  spaceTooSmall(x, y, z) {
-    // A tree needs at least the trunk column and one block of headroom.
-    for (let i = 1; i <= 3; i++) {
-      const id = this.world.get(x, y + i, z);
-      if (id !== AIR && id !== LEAF) return true;
+  update(dt) {
+    for (const tree of this.trees) {
+      if (tree.stage >= 4) continue;
+      if (this.world.get(tree.x, tree.y, tree.z) === BLOCKS.air) continue;
+      this.advance(tree, dt);
     }
-    return false;
   }
 
-  update(dt) {
+  advance(tree, seconds) {
+    tree.t += seconds;
+    const target = Math.min(4, Math.floor((tree.t / tree.duration) * 4 + 1e-6));
+    while (tree.stage < target) this.applyStage(tree);
+    return tree;
+  }
+
+  growFully(tree) {
+    while (tree.stage < 4) this.applyStage(tree);
+    tree.t = tree.duration;
+    return tree;
+  }
+
+  applyStage(tree) {
+    tree.stage += 1;
     const world = this.world;
-    for (const tree of this.trees) {
-      if (tree.complete) continue;
-      if (!isSoil(world.get(tree.x, tree.y, tree.z))) {
-        tree.complete = true;
-        tree.removed = true;
-        continue;
+    const placed = [];
+    const put = (x, y, z, id) => {
+      const current = world.get(x, y, z);
+      if (current === BLOCKS.air || current === BLOCKS.seed ||
+          (id === BLOCKS.wood && (current === BLOCKS.leaf || current === BLOCKS.bloom)) ||
+          (id === BLOCKS.bloom && (current === BLOCKS.leaf || current === BLOCKS.seed))) {
+        if (world.set(x, y, z, id)) placed.push({ x, y, z, id });
       }
-      tree.age += dt;
-      let grew = false;
-      while (tree.next < tree.placements.length && tree.placements[tree.next].at <= tree.age) {
-        const p = tree.placements[tree.next++];
-        const existing = world.get(p.x, p.y, p.z);
-        if (existing === AIR || existing === LEAF) {
-          world.set(p.x, p.y, p.z, p.id);
-          grew = true;
-          this.hooks.onGrowBlock?.(p, tree);
+    };
+
+    const { x, y, z, height } = tree;
+    const trunkTo = [0, Math.ceil(height * 0.4), Math.ceil(height * 0.75), height, height][tree.stage];
+    for (let k = 1; k <= trunkTo; k++) put(x, y + k, z, BLOCKS.wood);
+
+    const top = y + trunkTo;
+    if (tree.stage >= 2) {
+      for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) put(x + dx, top, z + dz, BLOCKS.leaf);
+      put(x, top + 1, z, BLOCKS.leaf);
+    }
+    if (tree.stage >= 3) {
+      for (let dx = -2; dx <= 2; dx++) {
+        for (let dz = -2; dz <= 2; dz++) {
+          if (Math.abs(dx) + Math.abs(dz) > 2) continue;
+          if (dx === 0 && dz === 0) continue;
+          put(x + dx, top, z + dz, BLOCKS.leaf);
+          if (Math.abs(dx) + Math.abs(dz) <= 1) put(x + dx, top + 1, z + dz, BLOCKS.leaf);
         }
       }
-      if (grew && tree.age - tree.lastChime > 3.4) {
-        tree.lastChime = tree.age;
-        this.hooks.onChime?.(tree);
-      }
-      if (tree.next >= tree.placements.length) {
-        tree.complete = true;
-        tree.full = true;
-        this.hooks.onMature?.(tree);
-      }
+      put(x, top + 2, z, BLOCKS.leaf);
+      put(x + 2, top, z, BLOCKS.leaf);
+      put(x - 2, top, z, BLOCKS.leaf);
+      put(x, top, z + 2, BLOCKS.leaf);
+      put(x, top, z - 2, BLOCKS.leaf);
     }
-    this.trees = this.trees.filter((t) => !t.removed);
+    if (tree.stage >= 4) {
+      for (const [dx, dz] of [[1, 1], [1, -1], [-1, 1], [-1, -1]]) {
+        put(x + dx, top + 1, z + dz, BLOCKS.bloom);
+      }
+      put(x, top + 3, z, BLOCKS.bloom);
+      put(x + 2, top + 1, z, BLOCKS.bloom);
+      put(x - 2, top + 1, z, BLOCKS.bloom);
+      tree.bloom = 7;
+    }
+
+    this.hooks.onStage?.(tree, tree.stage, placed);
+    if (tree.stage >= 4) this.hooks.onGrown?.(tree, placed);
   }
 
-  // Used by the shot scenes and by tests to jump a tree to a fraction of its life.
-  fastForward(fraction) {
+  // Breaking grown bloom is the renewable seed source.
+  harvestBloom(x, y, z) {
     for (const tree of this.trees) {
-      if (!tree.complete) tree.age = Math.max(tree.age, tree.duration * fraction);
+      if (Math.abs(tree.x - x) > 3 || Math.abs(tree.z - z) > 3) continue;
+      if (Math.abs(tree.y + tree.height - y) > 2) continue;
+      if (tree.bloom > 0) tree.bloom -= 1;
+      return 1 + Math.floor(tree.rng() * 2);
     }
-    this.update(0);
+    return 1;
   }
 
-  progressOf(tree) {
-    return Math.min(1, tree.age / tree.duration);
+  clear() {
+    this.trees = [];
   }
 }

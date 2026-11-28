@@ -1,40 +1,37 @@
-// The walker: first-person movement, voxel collision, jumping, and the bloomtree
-// climb. Living blocks (bough, canopy, petal bloom) can be gripped: hold forward
-// against one and you rise, which is how the sky is meant to be travelled.
+// The first-person body. Feet-centred AABB, per-axis block collision, and the
+// one special power of the world: bloomwood trunks can be climbed.
 
-import { CONFIG } from './config.js';
-import { isSolid, isClimbable } from './blocks.js';
+import { PHYSICS, RULES } from './config.js';
+import { isClimbable, isSolid } from './blocks.js';
+
+const EPS = 0.0015;
 
 export class Player {
   constructor(world) {
     this.world = world;
-    this.pos = { x: 0.5, y: 40, z: 0.5 };
+    this.pos = { x: 0.5, y: 50, z: 0.5 };
     this.vel = { x: 0, y: 0, z: 0 };
     this.yaw = 0;
-    this.pitch = 0;
+    this.pitch = -0.08;
     this.onGround = false;
     this.climbing = false;
     this.walkPhase = 0;
-    this.speed = 0;
+    this.hurtFlash = 0;
+    this.reset(world.spawn);
   }
 
-  setWorld(world) {
-    this.world = world;
-  }
-
-  spawnAt(point) {
-    this.pos = { x: point.x, y: point.y, z: point.z };
+  reset(spawn) {
+    this.pos = { x: spawn.x, y: spawn.y, z: spawn.z };
     this.vel = { x: 0, y: 0, z: 0 };
+    this.yaw = Math.PI * 0.18;
+    this.pitch = -0.06;
     this.onGround = false;
     this.climbing = false;
+    this.hurtFlash = 0;
   }
 
   get eye() {
-    return { x: this.pos.x, y: this.pos.y + CONFIG.eyeHeight, z: this.pos.z };
-  }
-
-  get center() {
-    return { x: this.pos.x, y: this.pos.y + CONFIG.playerHeight * 0.5, z: this.pos.z };
+    return { x: this.pos.x, y: this.pos.y + PHYSICS.eye, z: this.pos.z };
   }
 
   forwardVector() {
@@ -46,153 +43,133 @@ export class Player {
     };
   }
 
-  lookAt(x, y, z) {
-    const eye = this.eye;
-    const dx = x - eye.x;
-    const dy = y - eye.y;
-    const dz = z - eye.z;
-    const flat = Math.hypot(dx, dz);
-    this.yaw = Math.atan2(-dx, -dz);
-    this.pitch = Math.max(-CONFIG.maxPitch, Math.min(CONFIG.maxPitch, Math.atan2(dy, flat || 0.0001)));
+  boxCollides(x, y, z) {
+    const r = PHYSICS.radius;
+    const h = PHYSICS.height;
+    const x0 = Math.floor(x - r + EPS);
+    const x1 = Math.floor(x + r - EPS);
+    const z0 = Math.floor(z - r + EPS);
+    const z1 = Math.floor(z + r - EPS);
+    const y0 = Math.floor(y + EPS);
+    const y1 = Math.floor(y + h - EPS);
+    for (let by = y0; by <= y1; by++) {
+      for (let bz = z0; bz <= z1; bz++) {
+        for (let bx = x0; bx <= x1; bx++) {
+          if (isSolid(this.world.get(bx, by, bz))) return true;
+        }
+      }
+    }
+    return false;
   }
 
-  turn(dx, dy) {
-    this.yaw -= dx * CONFIG.sensitivity;
-    this.pitch -= dy * CONFIG.sensitivity;
-    this.pitch = Math.max(-CONFIG.maxPitch, Math.min(CONFIG.maxPitch, this.pitch));
+  touchesClimbable() {
+    const r = PHYSICS.radius + 0.16;
+    const x0 = Math.floor(this.pos.x - r);
+    const x1 = Math.floor(this.pos.x + r);
+    const z0 = Math.floor(this.pos.z - r);
+    const z1 = Math.floor(this.pos.z + r);
+    const y0 = Math.floor(this.pos.y + 0.25);
+    const y1 = Math.floor(this.pos.y + PHYSICS.height - 0.15);
+    for (let by = y0; by <= y1; by++) {
+      for (let bz = z0; bz <= z1; bz++) {
+        for (let bx = x0; bx <= x1; bx++) {
+          if (isClimbable(this.world.get(bx, by, bz))) return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  // Resolve one axis against the blocks the player's box now overlaps.
+  collideAxis(axis, delta) {
+    const r = PHYSICS.radius;
+    const h = PHYSICS.height;
+    const x0 = Math.floor(this.pos.x - r + EPS);
+    const x1 = Math.floor(this.pos.x + r - EPS);
+    const z0 = Math.floor(this.pos.z - r + EPS);
+    const z1 = Math.floor(this.pos.z + r - EPS);
+    const y0 = Math.floor(this.pos.y + EPS);
+    const y1 = Math.floor(this.pos.y + h - EPS);
+    let hit = false;
+
+    for (let by = y0; by <= y1; by++) {
+      for (let bz = z0; bz <= z1; bz++) {
+        for (let bx = x0; bx <= x1; bx++) {
+          if (!isSolid(this.world.get(bx, by, bz))) continue;
+          hit = true;
+          if (axis === 'x') {
+            if (delta > 0) this.pos.x = Math.min(this.pos.x, bx - r - EPS);
+            else this.pos.x = Math.max(this.pos.x, bx + 1 + r + EPS);
+            this.vel.x = 0;
+          } else if (axis === 'z') {
+            if (delta > 0) this.pos.z = Math.min(this.pos.z, bz - r - EPS);
+            else this.pos.z = Math.max(this.pos.z, bz + 1 + r + EPS);
+            this.vel.z = 0;
+          } else if (delta > 0) {
+            this.pos.y = Math.min(this.pos.y, by - h - EPS);
+            this.vel.y = 0;
+          } else {
+            this.pos.y = Math.max(this.pos.y, by + 1);
+            this.vel.y = 0;
+            this.onGround = true;
+          }
+        }
+      }
+    }
+    return hit;
   }
 
   update(dt, input) {
-    const world = this.world;
-
-    // Desired horizontal velocity in the direction the camera faces.
-    const forward = (input.forward ? 1 : 0) - (input.back ? 1 : 0);
-    const strafe = (input.right ? 1 : 0) - (input.left ? 1 : 0);
-    const sy = Math.sin(this.yaw);
-    const cy = Math.cos(this.yaw);
-    let wishX = -sy * forward + cy * strafe;
-    let wishZ = -cy * forward - sy * strafe;
-    const wishLen = Math.hypot(wishX, wishZ);
-    if (wishLen > 0.001) {
-      wishX /= wishLen;
-      wishZ /= wishLen;
-    }
-    const maxSpeed = input.sprint ? CONFIG.sprintSpeed : CONFIG.walkSpeed;
-    const control = 1 - Math.exp(-16 * dt);
-    this.vel.x += (wishX * maxSpeed - this.vel.x) * control;
-    this.vel.z += (wishZ * maxSpeed - this.vel.z) * control;
-    if (wishLen === 0 && this.onGround) {
-      const friction = 1 - Math.exp(-14 * dt);
-      this.vel.x -= this.vel.x * friction;
-      this.vel.z -= this.vel.z * friction;
+    const step = Math.min(dt, 0.06);
+    const forward = (input.forward ?? 0);
+    const strafe = (input.strafe ?? 0);
+    const speed = input.sprint ? PHYSICS.sprint : PHYSICS.walk;
+    const sin = Math.sin(this.yaw);
+    const cos = Math.cos(this.yaw);
+    let dx = -sin * forward + cos * strafe;
+    let dz = -cos * forward - sin * strafe;
+    const len = Math.hypot(dx, dz);
+    if (len > 1) {
+      dx /= len;
+      dz /= len;
     }
 
-    // Grip: standing against a living block and pushing into it lets you climb.
-    const gripping = this.touchingClimbable();
-    this.climbing = gripping && (input.forward || input.jump || forward !== 0 || strafe !== 0);
+    const climbTouch = this.touchesClimbable();
+    this.climbing = climbTouch && forward > 0.1;
+    this.vel.x = dx * speed;
+    this.vel.z = dz * speed;
+
+    if (input.jump && this.onGround) {
+      this.vel.y = PHYSICS.jump;
+      this.onGround = false;
+    }
+
     if (this.climbing) {
-      const up = input.forward || input.jump ? 1 : 0;
-      const down = input.back && !up ? 1 : 0;
-      const target = up ? CONFIG.climbSpeed : down ? -CONFIG.climbSpeed * 1.2 : 0;
-      this.vel.y += (target - this.vel.y) * (1 - Math.exp(-14 * dt));
+      this.vel.y = PHYSICS.climb;
       this.onGround = false;
     } else {
-      this.vel.y -= CONFIG.gravity * dt;
-      if (this.vel.y < -42) this.vel.y = -42;
+      this.vel.y = Math.max(-PHYSICS.terminal, this.vel.y - PHYSICS.gravity * step);
     }
 
-    if (input.jump && this.onGround && !this.climbing) {
-      this.vel.y = CONFIG.jumpSpeed;
-      this.onGround = false;
+    const substeps = Math.max(1, Math.ceil(step / (1 / 120)));
+    const sub = step / substeps;
+    for (let i = 0; i < substeps; i++) {
+      this.pos.x += this.vel.x * sub;
+      this.collideAxis('x', this.vel.x);
+      this.pos.z += this.vel.z * sub;
+      this.collideAxis('z', this.vel.z);
+      this.pos.y += this.vel.y * sub;
+      const landed = this.collideAxis('y', this.vel.y);
+      if (landed && this.vel.y < 0) this.onGround = true;
     }
 
-    this.move(this.vel.x * dt, this.vel.y * dt, this.vel.z * dt);
-
-    this.speed = Math.hypot(this.vel.x, this.vel.z);
-    if (this.onGround && this.speed > 0.4) this.walkPhase += dt * this.speed * 1.9;
-  }
-
-  touchingClimbable() {
-    const world = this.world;
-    const pad = 0.14;
-    const minX = Math.floor(this.pos.x - CONFIG.playerHalf - pad);
-    const maxX = Math.floor(this.pos.x + CONFIG.playerHalf + pad);
-    const minZ = Math.floor(this.pos.z - CONFIG.playerHalf - pad);
-    const maxZ = Math.floor(this.pos.z + CONFIG.playerHalf + pad);
-    const minY = Math.floor(this.pos.y + 0.05);
-    const maxY = Math.floor(this.pos.y + CONFIG.playerHeight - 0.05);
-    for (let x = minX; x <= maxX; x++) {
-      for (let y = minY; y <= maxY; y++) {
-        for (let z = minZ; z <= maxZ; z++) {
-          if (isClimbable(world.get(x, y, z))) return true;
-        }
-      }
+    if (this.vel.y < -0.5) this.onGround = false;
+    if (!this.onGround && !this.climbing && this.vel.y <= 0.01) {
+      this.onGround = this.boxCollides(this.pos.x, this.pos.y - 0.06, this.pos.z);
     }
-    return false;
-  }
 
-  collidesAt(x, y, z) {
-    const world = this.world;
-    const pad = 0.001;
-    const x0 = Math.floor(x - CONFIG.playerHalf + pad);
-    const x1 = Math.floor(x + CONFIG.playerHalf - pad);
-    const y0 = Math.floor(y + pad);
-    const y1 = Math.floor(y + CONFIG.playerHeight - pad);
-    const z0 = Math.floor(z - CONFIG.playerHalf + pad);
-    const z1 = Math.floor(z + CONFIG.playerHalf - pad);
-    for (let bx = x0; bx <= x1; bx++) {
-      for (let by = y0; by <= y1; by++) {
-        for (let bz = z0; bz <= z1; bz++) {
-          if (isSolid(world.get(bx, by, bz))) return true;
-        }
-      }
-    }
-    return false;
-  }
-
-  move(dx, dy, dz) {
-    const maxComponent = Math.max(Math.abs(dx), Math.abs(dy), Math.abs(dz));
-    const steps = Math.min(24, Math.max(1, Math.ceil(maxComponent / 0.2)));
-    const sx = dx / steps;
-    const sy = dy / steps;
-    const sz = dz / steps;
-    this.onGround = false;
-    for (let i = 0; i < steps; i++) {
-      if (sx !== 0) {
-        this.pos.x += sx;
-        if (this.collidesAt(this.pos.x, this.pos.y, this.pos.z)) {
-          this.pos.x -= sx;
-          this.vel.x = 0;
-        }
-      }
-      if (sz !== 0) {
-        this.pos.z += sz;
-        if (this.collidesAt(this.pos.x, this.pos.y, this.pos.z)) {
-          this.pos.z -= sz;
-          this.vel.z = 0;
-        }
-      }
-      if (sy !== 0) {
-        this.pos.y += sy;
-        if (this.collidesAt(this.pos.x, this.pos.y, this.pos.z)) {
-          this.pos.y -= sy;
-          if (sy < 0) this.onGround = true;
-          this.vel.y = 0;
-        }
-      }
-    }
-  }
-
-  // Can the block at (bx,by,bz) be squeezed between the player's feet and head?
-  intersectsBlock(bx, by, bz) {
-    const e = 1e-4;
-    return (
-      this.pos.x + CONFIG.playerHalf > bx + e &&
-      this.pos.x - CONFIG.playerHalf < bx + 1 - e &&
-      this.pos.z + CONFIG.playerHalf > bz + e &&
-      this.pos.z - CONFIG.playerHalf < bz + 1 - e &&
-      this.pos.y + CONFIG.playerHeight > by + e &&
-      this.pos.y < by + 1 - e
-    );
+    this.walkPhase += Math.hypot(this.vel.x, this.vel.z) * step * 2.2;
+    this.hurtFlash = Math.max(0, this.hurtFlash - step);
+    return this.pos.y < RULES.fallY;
   }
 }

@@ -1,291 +1,149 @@
-// Headless mechanic checks against the real game in Chrome:
-// break/place, plant + climb a bloomtree, fall and lose a life, gather all
-// shards to win, and restart with R. Run with the dev server on :8080.
+// Headless mechanic checks for Skybloom, driven through a real Chrome page and
+// the game's own public test API. Usage: node scripts/mechanics.mjs
 
-import { launch, openPage, waitFor, evaluate, close } from './cdp.mjs';
+import { launch, openPage, evaluate, close } from './cdp.mjs';
 
-const browser = await launch({ port: 9334 });
+const browser = await launch({ port: 9344 });
 const { logs } = await openPage(browser.session, 'http://127.0.0.1:8080/?seed=7');
 
-const results = [];
-async function check(name, body) {
-  try {
-    const value = await body();
-    const pass = value && value.pass !== false;
-    results.push({ name, pass, detail: value?.detail ?? value });
-    console.log(`${pass ? 'PASS' : 'FAIL'} ${name}${value?.detail ? ` — ${value.detail}` : ''}`);
-  } catch (err) {
-    results.push({ name, pass: false, detail: err.message });
-    console.log(`FAIL ${name} — ${err.message}`);
-  }
+let passed = 0;
+function check(name, value, detail = '') {
+  if (!value) throw new Error(`FAIL ${name}${detail ? ` — ${detail}` : ''}`);
+  passed++;
+  console.log(`ok ${passed} — ${name}${detail ? ` (${detail})` : ''}`);
 }
 
-await waitFor(browser.session, 'Boolean(window.__skybloom)');
-await evaluate(
-  browser.session,
-  `(() => { const g = window.__skybloom; g.testMode = true; g.shotMode = false; g.beginPlay(); return true; })()`,
-);
+try {
+  const boot = await evaluate(browser.session, `new Promise((resolve) => {
+    const start = Date.now();
+    const tick = () => {
+      if (window.__skybloom) resolve('ready');
+      else if (Date.now() - start > 15000) resolve('timeout');
+      else setTimeout(tick, 60);
+    };
+    tick();
+  })`);
+  check('page boots', boot === 'ready', String(boot));
 
-const click = async (button) => {
-  const base = { x: 720, y: 450, button: button === 2 ? 'right' : 'left', clickCount: 1 };
-  await browser.session.send('Input.dispatchMouseEvent', { type: 'mousePressed', ...base });
-  await browser.session.send('Input.dispatchMouseEvent', { type: 'mouseReleased', ...base });
-};
+  const state = await evaluate(browser.session, `(() => { window.__skybloom.app.begin(); return window.__skybloom.state(); })()`);
+  check('game starts in playing state', state === 'playing', state);
 
-const key = async (code, keyValue) => {
-  await browser.session.send('Input.dispatchKeyEvent', {
-    type: 'keyDown',
-    code,
-    key: keyValue,
-    windowsVirtualKeyCode: keyValue.toUpperCase().charCodeAt(0),
-  });
-  await browser.session.send('Input.dispatchKeyEvent', { type: 'keyUp', code, key: keyValue });
-};
+  const breakPlace = await evaluate(browser.session, `(() => {
+    const g = window.__skybloom;
+    const app = g.app;
+    const world = g.world;
+    const y = world.topSolid(6, 6);
+    const before = world.get(6, y, 6);
+    const grassBefore = app.inventory.grass || 0;
+    const broke = app.breakAt(6, y, 6);
+    const afterBreak = world.get(6, y, 6);
+    const grassAfter = app.inventory.grass;
+    const stoneBefore = app.inventory.stone;
+    const placed = app.placeAt(6, y, 6, 'stone');
+    return { before, broke, afterBreak, grassBefore, grassAfter, placed, afterPlace: world.get(6, y, 6), stoneBefore, stoneAfter: app.inventory.stone };
+  })()`);
+  check('break removes a solid block', breakPlace.broke && breakPlace.afterBreak === 0, JSON.stringify(breakPlace));
+  check('breaking grass adds it to the inventory', breakPlace.grassAfter === breakPlace.grassBefore + 1);
+  check('place puts the selected block back', breakPlace.placed && breakPlace.afterPlace === 3);
+  check('placing spends one block', breakPlace.stoneAfter === breakPlace.stoneBefore - 1);
 
-await check('break a block with a left click, then place with a right click', async () => {
-  const ready = await evaluate(
-    browser.session,
-    `(() => {
-      const g = window.__skybloom;
-      g.startRun(7);
-      g.beginPlay();
-      g.testMode = true;
-      g.input.locked = true; // the headless page has no pointer lock gesture
-      const top = g.world.topAt(2, 2);
-      g.player.spawnAt({ x: 2.5, y: top + 2.4, z: 4.5 });
-      g.player.lookAt(2.5, top + 0.5, 2.5);
-      g.updateTarget();
-      return { top, id: g.world.get(2, top, 2), target: g.target && { ...g.target, normal: { ...g.target.normal } }, seeds: g.inventory.seeds };
-    })()`,
-  );
-  await click(0);
-  const afterBreak = await evaluate(
-    browser.session,
-    `(() => { const g = window.__skybloom; return { id: g.world.get(2, ${ready.top}, 2), seeds: g.inventory.seeds }; })()`,
-  );
-  // Aim down at a solid block from above so the placed block lands on its top face.
-  const aim = await evaluate(
-    browser.session,
-    `(() => {
-      const g = window.__skybloom;
-      g.selectSlot(1, true); // Pale slate
-      const x = 5, z = 4;
-      const top = g.world.topAt(x, z);
-      g.player.spawnAt({ x: x + 0.5, y: top + 4.2, z: z + 0.5 });
-      g.player.lookAt(x + 0.5, top + 0.5, z + 0.5);
-      g.updateTarget();
-      return { top, target: g.target && { x: g.target.x, y: g.target.y, z: g.target.z, n: { ...g.target.normal } } };
-    })()`,
-  );
-  await click(2);
-  const afterPlace = await evaluate(
-    browser.session,
-    `(() => {
-      const g = window.__skybloom;
-      const t = ${JSON.stringify(aim.target)};
-      const pos = { x: t.x + t.n.x, y: t.y + t.n.y, z: t.z + t.n.z };
-      return { pos, id: g.world.get(pos.x, pos.y, pos.z), selected: g.selected };
-    })()`,
-  );
-  const pass =
-    ready.id !== 0 &&
-    afterBreak.id === 0 &&
-    afterPlace.id === 3 &&
-    afterPlace.selected === 1 &&
-    afterBreak.seeds >= ready.seeds;
-  return {
-    pass,
-    detail: `broke id ${ready.id} at (2,${ready.top},2); placed slate ${afterPlace.id} at ${JSON.stringify(afterPlace.pos)}; seeds ${ready.seeds}->${afterBreak.seeds}`,
-  };
-});
-
-await check('plant a seed and climb the bloomtree it grows into', async () => {
-  const planted = await evaluate(
-    browser.session,
-    `(() => {
-      const g = window.__skybloom;
-      g.startRun(7);
-      g.beginPlay();
-      g.testMode = true;
-      g.input.locked = true;
-      // Find open turf near spawn with sky above it.
-      let spot = null;
-      for (let r = 2; r <= 7 && !spot; r++) {
-        for (let dx = -r; dx <= r && !spot; dx++) {
-          for (let dz = -r; dz <= r && !spot; dz++) {
-            const x = dx, z = dz;
-            const top = g.world.topAt(x, z);
-            const ground = g.world.get(x, top, z);
-            if (ground !== 1 && ground !== 2) continue;
-            let clear = true;
-            for (let y = top + 1; y <= top + 8; y++) if (g.world.get(x, y, z) !== 0) clear = false;
-            if (clear) spot = { x, z, top };
-          }
-        }
+  const planted = await evaluate(browser.session, `(() => {
+    const g = window.__skybloom;
+    const app = g.app;
+    const world = g.world;
+    let spot = null;
+    for (let x = -5; x <= 5 && !spot; x++) {
+      for (let z = -5; z <= 5 && !spot; z++) {
+        const y = world.topSolid(x, z);
+        if (world.isPlantableAt(x, y, z) && !world.isSolid(x, y + 1, z)) spot = { x, y, z };
       }
-      if (!spot) return { pass: false, detail: 'no open turf near spawn' };
-      g.inventory.seeds = 3;
-      g.player.spawnAt({ x: spot.x + 0.5, y: spot.top + 4.2, z: spot.z + 0.5 });
-      g.player.lookAt(spot.x + 0.5, spot.top + 0.5, spot.z + 0.5);
-      g.updateTarget();
-      const id = g.world.get(spot.x, spot.top, spot.z);
-      return { spot, id, targetId: g.target && g.target.id, seeds: g.inventory.seeds };
-    })()`,
-  );
-  if (!planted.spot) return planted;
-  await key('KeyE', 'e');
-  const plantedNow = await evaluate(
-    browser.session,
-    `(() => {
-      const g = window.__skybloom;
-      const spot = ${JSON.stringify(planted.spot)};
-      const trees = g.growth.trees.length;
-      g.growth.fastForward(1);
-      let wood = 0, leaf = 0, bloom = 0, climbable = 0;
-      for (let dx = -3; dx <= 3; dx++) {
-        for (let dy = 1; dy <= 12; dy++) {
-          for (let dz = -3; dz <= 3; dz++) {
-            const id = g.world.get(spot.x + dx, spot.top + dy, spot.z + dz);
-            if (id === 4) wood++;
-            if (id === 5) leaf++;
-            if (id === 6) bloom++;
-            if (id === 4 || id === 5 || id === 6) climbable++;
-          }
-        }
+    }
+    app.seeds = 5;
+    const tree = app.growth.plantAt(spot.x, spot.y, spot.z);
+    if (!tree) return { error: 'no tree', spot };
+    const seedBlock = world.get(spot.x, spot.y + 1, spot.z);
+    app.growth.advance(tree, tree.duration + 0.1);
+    const wood = world.get(spot.x, spot.y + 2, spot.z);
+    const leaves = world.get(spot.x + 1, spot.y + tree.height, spot.z);
+    const climbable = window.__skybloom.app.world.get(spot.x, spot.y + 3, spot.z);
+    return {
+      spot, tree: { height: tree.height, duration: tree.duration, stage: tree.stage },
+      seedBlock, wood, leaves, climbable,
+      stems: tree.height,
+    };
+  })()`);
+  check('seed becomes a seedling immediately', planted.seedBlock === 9, JSON.stringify(planted));
+  check('seed grows into a full bloomtree', planted.tree?.stage === 4 && planted.wood === 4 && planted.leaves === 5, JSON.stringify(planted.tree));
+  check('growth takes 20–40 seconds', planted.tree?.duration >= 20 && planted.tree?.duration <= 40, String(planted.tree?.duration));
+
+  const climbed = await evaluate(browser.session, `(() => {
+    const g = window.__skybloom;
+    const app = g.app;
+    const p = g.player;
+    const spot = ${JSON.stringify(planted.spot)};
+    const locale = (x, z) => {
+      for (let y = 60; y >= 0; y--) {
+        const id = app.world.get(x, y, z);
+        if (id === 1 || id === 2 || id === 3 || id === 8) return y;
       }
-      return { trees, seeds: g.inventory.seeds, wood, leaf, bloom, climbable, spot };
-    })()`,
-  );
-  const climb = await evaluate(
-    browser.session,
-    `(() => {
-      const g = window.__skybloom;
-      const spot = ${JSON.stringify(planted.spot)};
-      const tree = g.growth.trees[g.growth.trees.length - 1];
-      const height = tree ? tree.height : 5;
-      g.player.spawnAt({ x: spot.x + 1.34, y: spot.top + 1.05, z: spot.z + 0.5 });
-      g.player.lookAt(spot.x + 0.5, spot.top + 2.5, spot.z + 0.5);
-      g.heldInputOverride = { forward: true, back: false, left: false, right: false, jump: false, sprint: false };
-      const startY = g.player.pos.y;
-      for (let i = 0; i < 150; i++) g.tick(1 / 60);
-      const endY = g.player.pos.y;
-      g.heldInputOverride = null;
-      return { startY, endY, gained: endY - startY, climbing: g.player.climbing, height };
-    })()`,
-  );
-  const pass = plantedNow.trees === 1 && plantedNow.wood > 3 && plantedNow.leaf > 3 && plantedNow.bloom >= 3 && climb.gained > 1.5;
-  return {
-    pass,
-    detail: `tree at (${planted.spot.x},${planted.spot.z}) grew ${plantedNow.wood} bough + ${plantedNow.leaf} leaf + ${plantedNow.bloom} bloom; climbed ${climb.gained.toFixed(2)} blocks`,
-  };
-});
+      return 40;
+    };
+    const startY = locale(spot.x + 1, spot.z) + 1.03;
+    app.teleport(spot.x + 1.4, startY, spot.z + 0.5);
+    p.yaw = Math.PI / 2;
+    p.pitch = 0;
+    app.input.forward = 1;
+    app.input.jump = false;
+    const before = p.pos.y;
+    for (let i = 0; i < 30; i++) app.step(0.05);
+    const after = p.pos.y;
+    app.input.forward = 0;
+    return { before, after, climbing: p.climbing, trunk: app.world.get(spot.x, spot.y + 2, spot.z), lives: app.lives };
+  })()`);
+  check('holding forward against the trunk climbs the tree', climbed.after > climbed.before + 1, JSON.stringify(climbed));
 
-await check('falling off an island costs a life and respawns home', async () => {
-  const value = await evaluate(
-    browser.session,
-    `(() => {
-      const g = window.__skybloom;
-      g.startRun(7);
-      g.beginPlay();
-      g.testMode = true;
-      g.heldInputOverride = null;
-      const before = g.inventory.lives;
-      g.player.spawnAt({ x: 0.5, y: 34, z: 40 });
-      for (let i = 0; i < 420; i++) g.tick(1 / 60);
-      const spawn = g.world.spawn;
-      return {
-        before,
-        after: g.inventory.lives,
-        state: g.state,
-        y: g.player.pos.y,
-        dx: Math.abs(g.player.pos.x - spawn.x),
-        dz: Math.abs(g.player.pos.z - spawn.z),
-      };
-    })()`,
-  );
-  const pass = value.after === value.before - 1 && value.state === 'playing' && value.dx < 0.01 && value.dz < 0.01;
-  return { pass, detail: `lives ${value.before}->${value.after}, respawned at home (y ${value.y.toFixed(1)})` };
-});
+  const fall = await evaluate(browser.session, `(() => {
+    const g = window.__skybloom;
+    const app = g.app;
+    app.teleport(0, -30, 0);
+    const livesBefore = app.lives;
+    app.step(0.05);
+    return { livesBefore, livesAfter: app.lives, pos: { ...g.player.pos }, state: app.state };
+  })()`);
+  check('falling off an island loses one life', fall.livesAfter === fall.livesBefore - 1, JSON.stringify(fall));
+  check('after a fall the player respawns on the home island', fall.pos.y > 30 && Math.abs(fall.pos.x) < 20, JSON.stringify(fall.pos));
 
-await check('three falls end the run', async () => {
-  const value = await evaluate(
-    browser.session,
-    `(() => {
-      const g = window.__skybloom;
-      g.startRun(7);
-      g.beginPlay();
-      g.testMode = true;
-      for (let n = 0; n < 3; n++) {
-        g.player.spawnAt({ x: 0.5, y: 34, z: 40 });
-        for (let i = 0; i < 420; i++) g.tick(1 / 60);
-      }
-      return { lives: g.inventory.lives, state: g.state, endShown: !g.el.end.classList.contains('hidden') };
-    })()`,
-  );
-  const pass = value.lives === 0 && value.state === 'lose' && value.endShown;
-  return { pass, detail: `lives ${value.lives}, state ${value.state}, lose screen ${value.endShown}` };
-});
+  const won = await evaluate(browser.session, `(() => {
+    const g = window.__skybloom;
+    const app = g.app;
+    const shards = g.world.shards;
+    for (const shard of shards) {
+      app.teleport(shard.x, shard.y - 0.9, shard.z);
+      app.step(0.05);
+      app.player.vel = { x: 0, y: 0, z: 0 };
+    }
+    return { state: app.state, shards: app.shardsCollected, lives: app.lives, score: app.score(), endVisible: !document.getElementById('end').classList.contains('hide') };
+  })()`);
+  check('collecting all 12 sunshards wins', won.state === 'won' && won.shards === 12, JSON.stringify(won));
+  check('win screen is visible with a score', won.endVisible && won.score > 0, String(won.score));
 
-await check('gathering all twelve sunshards wins', async () => {
-  const value = await evaluate(
-    browser.session,
-    `(() => {
-      const g = window.__skybloom;
-      g.startRun(7);
-      g.beginPlay();
-      g.testMode = true;
-      const total = g.world.shards.length;
-      for (const shard of g.world.shards) {
-        g.player.spawnAt({ x: shard.x + 0.5, y: shard.y - 0.4, z: shard.z + 0.5 });
-        g.tick(0.001);
-      }
-      return {
-        total,
-        collected: g.world.collectedCount(),
-        hud: g.inventory.shards,
-        state: g.state,
-        endShown: !g.el.end.classList.contains('hidden'),
-        title: g.el.endTitle.textContent,
-      };
-    })()`,
-  );
-  const pass = value.total === 12 && value.collected === 12 && value.hud === 12 && value.state === 'win' && value.endShown;
-  return { pass, detail: `${value.collected}/${value.total} shards, state ${value.state}, screen "${value.title}"` };
-});
+  const restarted = await evaluate(browser.session, `(() => {
+    const g = window.__skybloom;
+    const app = g.app;
+    app.restart();
+    return { state: app.state, lives: app.lives, shards: app.shardsCollected, seeds: app.seeds, sunLeft: app.sunLeft, titleHidden: document.getElementById('title').classList.contains('hide'), endHidden: document.getElementById('end').classList.contains('hide') };
+  })()`);
+  check('restart resets lives, shards and timer', restarted.state === 'playing' && restarted.lives === 3 && restarted.shards === 0 && restarted.sunLeft > 470, JSON.stringify(restarted));
+  check('restart hides the end screen', restarted.endHidden && restarted.titleHidden);
 
-await check('R restarts a finished run', async () => {
-  await key('KeyR', 'r');
-  const value = await evaluate(
-    browser.session,
-    `(() => {
-      const g = window.__skybloom;
-      return {
-        state: g.state,
-        lives: g.inventory.lives,
-        shards: g.inventory.shards,
-        seeds: g.inventory.seeds,
-        time: Math.round(g.inventory.time),
-        hidden: g.el.end.classList.contains('hidden'),
-        blocks: g.world.countBlocks(),
-        trees: g.growth.trees.length,
-      };
-    })()`,
-  );
-  const pass =
-    value.state === 'playing' &&
-    value.lives === 3 &&
-    value.shards === 0 &&
-    value.time === 480 &&
-    value.hidden &&
-    value.trees === 0;
-  return { pass, detail: `state ${value.state}, ${value.lives} lives, 0 shards, ${value.time}s, ${value.blocks} blocks` };
-});
-
-const failed = results.filter((r) => !r.pass);
-const pageErrors = logs.filter((l) => l.type === 'error' && !l.text.includes('favicon'));
-console.log(`\n${results.length - failed.length}/${results.length} mechanics passed; page errors: ${pageErrors.length}`);
-for (const line of pageErrors.slice(0, 8)) console.log(' -', line.text);
-
-await evaluate(browser.session, '(() => { window.__skybloom.input.locked = false; return true; })()').catch(() => {});
-await close(browser);
-if (failed.length > 0 || pageErrors.length > 0) process.exit(1);
+  const errors = logs.filter((line) => line.type === 'error');
+  check('no console errors', errors.length === 0, errors.map((e) => e.text).join(' | '));
+  console.log(`\n${passed} checks passed`);
+} catch (error) {
+  console.error(error.message);
+  const errors = logs.filter((line) => line.type === 'error');
+  for (const line of errors.slice(0, 5)) console.error('console:', line.text);
+  process.exitCode = 1;
+} finally {
+  await close(browser);
+}

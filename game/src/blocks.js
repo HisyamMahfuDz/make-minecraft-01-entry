@@ -1,143 +1,116 @@
-// The block palette: Skybloom's eight living and dead materials, their look,
-// whether they hold you up, and whether a bloomtree can be climbed.
-// Every colour is our own: turf, loam, slate, bough, canopy, petal, dune, shard.
+// Skybloom's block palette. Every block is a plain data record: what it looks
+// like, whether it stops the player, whether it can be climbed, what it drops.
 
-export const AIR = 0;
-export const GRASS = 1;
-export const SOIL = 2;
-export const STONE = 3;
-export const WOOD = 4;
-export const LEAF = 5;
-export const BLOOM = 6;
-export const SAND = 7;
-export const CRYSTAL = 8;
+const HEX = (value) => `#${value.toString(16).padStart(6, '0')}`;
 
-// top/side/bottom are the three face colours, gently shaded by the mesher.
 export const BLOCKS = {
-  [GRASS]: {
-    id: GRASS,
-    name: 'Meadow turf',
-    top: 0x79c94f,
-    side: 0x5aa544,
-    bottom: 0x8a5a3a,
-    solid: true,
-    climbable: false,
-    seeds: 1,
-    breakParticle: 0x6fbf49,
+  air: 0,
+  grass: 1,
+  soil: 2,
+  stone: 3,
+  wood: 4,
+  leaf: 5,
+  bloom: 6,
+  crystal: 7,
+  sand: 8,
+  seed: 9,
+};
+
+export const DEFS = {
+  1: {
+    id: 1, key: 'grass', name: 'Grass', solid: true, climb: false, plantable: true,
+    top: 0x7fd15f, side: 0x6fae51, bottom: 0x6b4a32, drop: 'grass',
   },
-  [SOIL]: {
-    id: SOIL,
-    name: 'Warm loam',
-    top: 0x91603c,
-    side: 0x8a5a3a,
-    bottom: 0x7a4c31,
-    solid: true,
-    climbable: false,
-    seeds: 1,
-    breakParticle: 0x9a6842,
+  2: {
+    id: 2, key: 'soil', name: 'Soil', solid: true, climb: false, plantable: true,
+    top: 0x8a5a38, side: 0x815335, bottom: 0x6b4a32, drop: 'soil',
   },
-  [STONE]: {
-    id: STONE,
-    name: 'Pale slate',
-    top: 0xa2abb8,
-    side: 0x8d97a6,
-    bottom: 0x7c8592,
-    solid: true,
-    climbable: false,
-    seeds: 0,
-    breakParticle: 0x9aa4b2,
+  3: {
+    id: 3, key: 'stone', name: 'Stone', solid: true, climb: false, plantable: false,
+    top: 0x9aa3b2, side: 0x848d9c, bottom: 0x6f7785, drop: 'stone',
   },
-  [WOOD]: {
-    id: WOOD,
-    name: 'Bough',
-    top: 0xc49a6c,
-    side: 0x9a6a45,
-    bottom: 0x8a5c3b,
-    solid: true,
-    climbable: true,
-    seeds: 0,
-    breakParticle: 0xa97750,
+  4: {
+    id: 4, key: 'wood', name: 'Bloomwood', solid: true, climb: true, plantable: false,
+    top: 0xc5a06b, side: 0xa97e4e, bottom: 0x8f6a40, drop: 'wood',
   },
-  [LEAF]: {
-    id: LEAF,
-    name: 'Canopy',
-    top: 0x63c765,
-    side: 0x4fae58,
-    bottom: 0x469a4f,
-    solid: false, // you can push up through a canopy
-    climbable: true,
-    seeds: 0,
-    breakParticle: 0x57b85e,
+  5: {
+    id: 5, key: 'leaf', name: 'Leaves', solid: true, climb: false, plantable: false,
+    top: 0x79d377, side: 0x5fbb66, bottom: 0x4f9f58, drop: 'leaf',
   },
-  [BLOOM]: {
-    id: BLOOM,
-    name: 'Petal bloom',
-    top: 0xff9ecb,
-    side: 0xf07fb4,
-    bottom: 0xdf6da4,
-    solid: true,
-    climbable: true,
-    seeds: 2,
-    breakParticle: 0xffa9d2,
+  6: {
+    id: 6, key: 'bloom', name: 'Bloom', solid: false, climb: false, plantable: false,
+    top: 0xff9ecb, side: 0xff8cc0, bottom: 0xe4739f, drop: 'bloom',
   },
-  [SAND]: {
-    id: SAND,
-    name: 'Dune dust',
-    top: 0xf0e0ac,
-    side: 0xe9d9a2,
-    bottom: 0xdbc98f,
-    solid: true,
-    climbable: false,
-    seeds: 0,
-    breakParticle: 0xe9d9a2,
+  7: {
+    id: 7, key: 'crystal', name: 'Crystal', solid: true, climb: false, plantable: false,
+    top: 0xa9f2ff, side: 0x7fdcff, bottom: 0x5ec3ef, drop: 'crystal',
   },
-  [CRYSTAL]: {
-    id: CRYSTAL,
-    name: 'Sunshard',
-    top: 0xa8f6ff,
-    side: 0x7fe6ff,
-    bottom: 0x67d8f5,
-    solid: false,
-    climbable: false,
-    seeds: 0,
-    unbreakable: true,
-    breakParticle: 0x9ff3ff,
+  8: {
+    id: 8, key: 'sand', name: 'Sand', solid: true, climb: false, plantable: true,
+    top: 0xf3e2a8, side: 0xe6d094, bottom: 0xcbb277, drop: 'sand',
+  },
+  9: {
+    id: 9, key: 'seed', name: 'Seedling', solid: false, climb: false, plantable: false,
+    top: 0xb4ef7f, side: 0x9bdd6a, bottom: 0x84c457, drop: 'seed',
   },
 };
 
-// The six blocks you can hold; the hotbar keys 1-6 map straight onto this list.
-export const HOTBAR = [SOIL, STONE, WOOD, LEAF, BLOOM, SAND];
+for (const def of Object.values(DEFS)) {
+  def.css = { top: HEX(def.top), side: HEX(def.side), bottom: HEX(def.bottom) };
+}
+
+const BY_KEY = {};
+for (const def of Object.values(DEFS)) BY_KEY[def.key] = def;
 
 export function blockDef(id) {
-  return BLOCKS[id] ?? null;
+  return DEFS[id] ?? null;
+}
+
+export function blockId(key) {
+  return BY_KEY[key]?.id ?? 0;
 }
 
 export function isSolid(id) {
-  const def = BLOCKS[id];
-  return Boolean(def && def.solid);
+  return Boolean(DEFS[id]?.solid);
+}
+
+export function isPlantable(id) {
+  return Boolean(DEFS[id]?.plantable);
 }
 
 export function isClimbable(id) {
-  const def = BLOCKS[id];
-  return Boolean(def && def.climbable);
+  return Boolean(DEFS[id]?.climb);
 }
 
-export function isOpaque(id) {
-  return isSolid(id);
+export function blockName(id) {
+  return DEFS[id]?.name ?? 'Air';
 }
 
-export function seedsFrom(id, rng) {
-  const def = BLOCKS[id];
-  if (!def || !def.seeds) return 0;
-  let n = 0;
-  for (let i = 0; i < def.seeds; i++) if (rng() < 0.9) n++;
-  return n;
+export function blockCss(key) {
+  return BY_KEY[key]?.css.side ?? '#888';
 }
 
-export function faceColor(id, face) {
-  const def = BLOCKS[id];
-  if (!def) return 0xffffff;
-  if (face === 'top') return def.top;
-  if (face === 'bottom') return def.bottom;
-  return def.side;
+// Face order: +x, -x, +y, -y, +z, -z.
+export const FACES = [
+  { normal: [1, 0, 0], corners: [[1, 0, 1], [1, 0, 0], [1, 1, 0], [1, 1, 1]], shade: 0.82 },
+  { normal: [-1, 0, 0], corners: [[0, 0, 0], [0, 0, 1], [0, 1, 1], [0, 1, 0]], shade: 0.78 },
+  { normal: [0, 1, 0], corners: [[0, 1, 1], [1, 1, 1], [1, 1, 0], [0, 1, 0]], shade: 1.0 },
+  { normal: [0, -1, 0], corners: [[0, 0, 0], [1, 0, 0], [1, 0, 1], [0, 0, 1]], shade: 0.58 },
+  { normal: [0, 0, 1], corners: [[0, 0, 1], [1, 0, 1], [1, 1, 1], [0, 1, 1]], shade: 0.7 },
+  { normal: [0, 0, -1], corners: [[1, 0, 0], [0, 0, 0], [0, 1, 0], [1, 1, 0]], shade: 0.66 },
+];
+
+const toLinear = (value) => (value <= 0.04045 ? value / 12.92 : Math.pow((value + 0.055) / 1.055, 2.4));
+
+export function srgbToLinear(value) {
+  return toLinear(value);
+}
+
+export function faceColor(def, normal, jitter = 1) {
+  const axis = normal[1] > 0 ? 'top' : normal[1] < 0 ? 'bottom' : 'side';
+  const base = def[axis];
+  const r = toLinear(Math.min(255, ((base >> 16) & 255) * jitter) / 255);
+  const g = toLinear(Math.min(255, ((base >> 8) & 255) * jitter) / 255);
+  const b = toLinear(Math.min(255, (base & 255) * jitter) / 255);
+  return [r, g, b];
 }

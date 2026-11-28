@@ -1,72 +1,53 @@
-// Seeded randomness and smooth value noise. Every world is reproducible from the
-// seed in the URL, so screenshots and tests always look at the same islands.
+// Seeded randomness for Skybloom. The same seed always grows the same world,
+// which is what the ?seed= screenshot scenes and the mechanic checks rely on.
 
-export function hashString(text) {
-  let h = 2166136261 >>> 0;
-  for (let i = 0; i < text.length; i++) {
-    h ^= text.charCodeAt(i);
-    h = Math.imul(h, 16777619);
-  }
-  // a final avalanche so short strings still spread out
-  h ^= h >>> 15;
-  h = Math.imul(h, 2246822507);
-  h ^= h >>> 13;
-  return h >>> 0;
-}
-
-// mulberry32: small, fast, and good enough for terrain and particle jitter.
 export function makeRng(seed) {
-  let a = (seed >>> 0) || 1;
+  let a = (seed >>> 0) || 0x9e3779b9;
   return function next() {
-    a = (a + 0x6d2b79f5) >>> 0;
-    let t = a;
-    t = Math.imul(t ^ (t >>> 15), t | 1);
-    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
     return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
   };
 }
 
-export class Rng {
-  constructor(seed) {
-    this.seed = seed >>> 0;
-    this.next = makeRng(this.seed);
-  }
-  float(min = 0, max = 1) {
-    return min + this.next() * (max - min);
-  }
-  int(min, max) {
-    return min + Math.floor(this.next() * (max - min + 1));
-  }
-  chance(p) {
-    return this.next() < p;
-  }
-  pick(list) {
-    return list[Math.floor(this.next() * list.length)];
-  }
+export function hash2(x, z, seed) {
+  let h = Math.imul(x | 0, 374761393) ^ Math.imul(z | 0, 668265263) ^ Math.imul(seed | 0, 1442695041);
+  h = Math.imul(h ^ (h >>> 13), 1274126177);
+  return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
 }
 
-function hash2(x, y, seed) {
-  let h = seed >>> 0;
-  h = Math.imul(h ^ Math.imul(x | 0, 374761393), 668265263);
-  h = Math.imul(h ^ Math.imul(y | 0, 1274126177), 2246822519);
-  h ^= h >>> 13;
-  h = Math.imul(h, 1274126177);
-  h ^= h >>> 16;
-  return (h >>> 0) / 4294967296;
+export function hash3(x, y, z, seed) {
+  let h = Math.imul(x | 0, 374761393) ^ Math.imul(y | 0, 1103515245) ^ Math.imul(z | 0, 668265263);
+  h = Math.imul(h ^ Math.imul(seed | 0, 2654435761), 1274126177);
+  return ((h ^ (h >>> 15)) >>> 0) / 4294967296;
 }
 
-const fade = (t) => t * t * (3 - 2 * t);
-const lerp = (a, b, t) => a + (b - a) * t;
+function smooth(t) {
+  return t * t * (3 - 2 * t);
+}
 
-// Smooth 2D value noise in [0,1]: enough for island outlines and surface rolls.
-export function valueNoise(x, y, seed) {
-  const xi = Math.floor(x);
-  const yi = Math.floor(y);
-  const xf = fade(x - xi);
-  const yf = fade(y - yi);
-  const a = hash2(xi, yi, seed);
-  const b = hash2(xi + 1, yi, seed);
-  const c = hash2(xi, yi + 1, seed);
-  const d = hash2(xi + 1, yi + 1, seed);
-  return lerp(lerp(a, b, xf), lerp(c, d, xf), yf);
+// Small smooth value noise on the x/z plane, in [0, 1].
+export function noise2(x, z, seed) {
+  const x0 = Math.floor(x);
+  const z0 = Math.floor(z);
+  const fx = smooth(x - x0);
+  const fz = smooth(z - z0);
+  const a = hash2(x0, z0, seed);
+  const b = hash2(x0 + 1, z0, seed);
+  const c = hash2(x0, z0 + 1, seed);
+  const d = hash2(x0 + 1, z0 + 1, seed);
+  return (a * (1 - fx) + b * fx) * (1 - fz) + (c * (1 - fx) + d * fx) * fz;
+}
+
+export function pick(rng, list) {
+  return list[Math.min(list.length - 1, Math.floor(rng() * list.length))];
+}
+
+export function range(rng, min, max) {
+  return min + (max - min) * rng();
+}
+
+export function clamp(value, min, max) {
+  return value < min ? min : value > max ? max : value;
 }

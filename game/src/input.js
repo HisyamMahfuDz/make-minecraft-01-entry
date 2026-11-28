@@ -1,108 +1,99 @@
-// Keyboard, mouse and pointer lock. Input only reports what happened; the game
-// decides what breaking, placing, planting and hotbar keys mean.
+// Pointer-lock and keyboard input. This module only collects intent; main.js
+// decides what a click or a key does in the current game state.
 
 export class Input {
   constructor(canvas, handlers = {}) {
     this.canvas = canvas;
     this.handlers = handlers;
     this.keys = new Set();
+    this.forward = 0;
+    this.strafe = 0;
+    this.jump = false;
+    this.sprint = false;
+    this.lookX = 0;
+    this.lookY = 0;
     this.locked = false;
-    this.enabled = true;
-    this.mouseX = 0;
-    this.mouseY = 0;
 
-    this.onKeyDown = (event) => this.handleKeyDown(event);
-    this.onKeyUp = (event) => this.keys.delete(event.code);
-    this.onMouseDown = (event) => this.handleMouseDown(event);
-    this.onMouseMove = (event) => this.handleMouseMove(event);
-    this.onPointerLockChange = () => this.handleLockChange();
-    this.onContextMenu = (event) => event.preventDefault();
+    this.onKeyDown = (event) => {
+      if (event.repeat) {
+        if (event.code === 'Space' || event.code === 'KeyE') event.preventDefault();
+        return;
+      }
+      this.keys.add(event.code);
+      this.readAxes();
+      const slot = /^Digit([1-6])$/.exec(event.code);
+      if (slot) this.handlers.onSelect?.(Number(slot[1]) - 1);
+      if (event.code === 'KeyE') this.handlers.onPlant?.();
+      if (event.code === 'KeyR') this.handlers.onRestart?.();
+      if (event.code === 'Space') event.preventDefault();
+      if (event.code === 'Escape') document.exitPointerLock?.();
+      if (event.code === 'KeyP') this.handlers.onToggleHud?.();
+    };
+
+    this.onKeyUp = (event) => {
+      this.keys.delete(event.code);
+      this.readAxes();
+    };
+
+    this.onMouseMove = (event) => {
+      if (document.pointerLockElement !== this.canvas) return;
+      this.lookX += event.movementX || 0;
+      this.lookY += event.movementY || 0;
+    };
+
+    this.onMouseDown = (event) => {
+      if (document.pointerLockElement !== this.canvas) {
+        if (this.handlers.canPlay?.()) this.requestLock();
+        else return;
+      }
+      if (event.button === 0) this.handlers.onBreak?.();
+      if (event.button === 2) this.handlers.onPlace?.();
+    };
+
+    this.onContext = (event) => event.preventDefault();
+
+    this.onLockChange = () => {
+      this.locked = document.pointerLockElement === this.canvas;
+      this.handlers.onLockChange?.(this.locked);
+    };
 
     window.addEventListener('keydown', this.onKeyDown);
     window.addEventListener('keyup', this.onKeyUp);
+    window.addEventListener('blur', () => {
+      this.keys.clear();
+      this.readAxes();
+    });
+    document.addEventListener('mousemove', this.onMouseMove);
     canvas.addEventListener('mousedown', this.onMouseDown);
-    window.addEventListener('mousemove', this.onMouseMove);
-    canvas.addEventListener('contextmenu', this.onContextMenu);
-    document.addEventListener('pointerlockchange', this.onPointerLockChange);
+    canvas.addEventListener('contextmenu', this.onContext);
+    document.addEventListener('pointerlockchange', this.onLockChange);
   }
 
-  handleKeyDown(event) {
-    if (event.repeat) {
-      this.keys.add(event.code);
-      return;
-    }
-    this.keys.add(event.code);
-    const h = this.handlers;
-    if (event.code === 'KeyR') h.onRestart?.();
-    if (event.code === 'KeyE') h.onPlant?.();
-    if (event.code === 'KeyM') h.onMute?.();
-    if (event.code === 'Escape') h.onEscape?.();
-    if (event.code === 'Space') event.preventDefault();
-    if (/^Digit[1-6]$/.test(event.code)) {
-      h.onHotbar?.(Number(event.code.slice(5)) - 1);
-    }
-    if (event.code === 'ArrowUp' || event.code === 'ArrowDown') event.preventDefault();
-  }
-
-  handleMouseDown(event) {
-    if (!this.enabled) return;
-    if (!this.locked) {
-      this.requestLock();
-      return;
-    }
-    if (event.button === 0) this.handlers.onBreak?.();
-    if (event.button === 2) {
-      event.preventDefault();
-      this.handlers.onPlace?.();
-    }
-    if (event.button === 1) {
-      event.preventDefault();
-      this.handlers.onPick?.();
-    }
-  }
-
-  handleMouseMove(event) {
-    if (!this.locked) return;
-    this.mouseX += event.movementX || 0;
-    this.mouseY += event.movementY || 0;
-    this.handlers.onLook?.(event.movementX || 0, event.movementY || 0);
-  }
-
-  handleLockChange() {
-    this.locked = document.pointerLockElement === this.canvas;
-    this.handlers.onLockChange?.(this.locked);
+  readAxes() {
+    this.forward = (this.keys.has('KeyW') ? 1 : 0) - (this.keys.has('KeyS') ? 1 : 0);
+    this.strafe = (this.keys.has('KeyD') ? 1 : 0) - (this.keys.has('KeyA') ? 1 : 0);
+    this.jump = this.keys.has('Space');
+    this.sprint = this.keys.has('ShiftLeft') || this.keys.has('ShiftRight');
   }
 
   requestLock() {
-    if (document.pointerLockElement !== this.canvas) {
-      const request = this.canvas.requestPointerLock?.();
-      if (request && typeof request.catch === 'function') request.catch(() => {});
+    try {
+      const result = this.canvas.requestPointerLock?.();
+      if (result && typeof result.catch === 'function') result.catch(() => {});
+    } catch {
+      // pointer lock can be refused (headless browsers, iFrames); the game still runs
     }
   }
 
-  releaseLock() {
-    if (document.pointerLockElement) document.exitPointerLock?.();
+  takeLook(sensitivity = 0.0024) {
+    const look = { x: this.lookX * sensitivity, y: this.lookY * sensitivity };
+    this.lookX = 0;
+    this.lookY = 0;
+    return look;
   }
 
-  // Movement intent, read every frame by the game.
-  movement() {
-    const k = this.keys;
-    return {
-      forward: k.has('KeyW') || k.has('ArrowUp'),
-      back: k.has('KeyS') || k.has('ArrowDown'),
-      left: k.has('KeyA') || k.has('ArrowLeft'),
-      right: k.has('KeyD') || k.has('ArrowRight'),
-      jump: k.has('Space'),
-      sprint: k.has('ShiftLeft') || k.has('ShiftRight'),
-    };
-  }
-
-  dispose() {
-    window.removeEventListener('keydown', this.onKeyDown);
-    window.removeEventListener('keyup', this.onKeyUp);
-    this.canvas.removeEventListener('mousedown', this.onMouseDown);
-    window.removeEventListener('mousemove', this.onMouseMove);
-    this.canvas.removeEventListener('contextmenu', this.onContextMenu);
-    document.removeEventListener('pointerlockchange', this.onPointerLockChange);
+  clearLook() {
+    this.lookX = 0;
+    this.lookY = 0;
   }
 }

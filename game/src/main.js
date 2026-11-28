@@ -1,617 +1,605 @@
-// Skybloom's conductor: it builds the run, owns the clock, turns input into
-// breaking, placing and planting, counts sunshards and lives, and drives the
-// title, win and lose screens. Everything else reports to this file.
+// Skybloom's game loop. Everything the player does flows through here: state
+// transitions, input, physics, growth, shards, lives, the sun timer and the
+// screens that frame the whole thing.
 
-import { CONFIG } from './config.js';
-import { AIR, GRASS, SOIL, BLOOM, HOTBAR, blockDef } from './blocks.js';
 import { World } from './world.js';
 import { Player } from './player.js';
 import { Input } from './input.js';
 import { Renderer } from './render.js';
 import { Growth } from './growth.js';
-import { AudioEngine } from './audio.js';
-import { readShotParams, stageShot } from './shots.js';
+import { AudioKit } from './audio.js';
+import { stageShot } from './shots.js';
+import { BLOCKS, DEFS, blockId, isSolid } from './blocks.js';
+import { RULES, SCORE, STARTER_BLOCKS, DEFAULT_SEED, PHYSICS, HOTBAR, PALETTE } from './config.js';
+import { clamp } from './random.js';
 
-const formatTime = (seconds) => {
-  const clamped = Math.max(0, Math.floor(seconds));
-  return `${Math.floor(clamped / 60)}:${String(clamped % 60).padStart(2, '0')}`;
-};
+const canvas = document.getElementById('view');
 
-class Skybloom {
+function params() {
+  const search = new URLSearchParams(window.location.search);
+  return {
+    seed: parseInt(search.get('seed') || DEFAULT_SEED, 10) || DEFAULT_SEED,
+    shot: search.get('shot') || '',
+  };
+}
+
+const query = params();
+const seed = query.seed;
+
+class App {
   constructor() {
-    this.canvas = document.getElementById('view');
-    this.el = {
-      canvas: this.canvas,
+    this.seed = seed;
+    this.shot = query.shot;
+    this.frozen = false;
+    this.shotReady = false;
+    this.shotReadyFrames = 0;
+
+    this.world = new World(seed);
+    this.renderer = new Renderer(canvas, this.world);
+    this.audio = new AudioKit();
+    this.growth = new Growth(this.world, {
+      onPlant: () => { this.audio.plant(); },
+      onStage: (tree, stage, placed) => {
+        this.audio.grow(stage);
+        for (const p of placed) {
+          const color = stage >= 4 ? 0xff9ecb : 0x8dd97a;
+          this.renderer.burst(p.x + 0.5, p.y + 0.5, p.z + 0.5, color, 3, { spread: 1.1, rise: 1.4 });
+        }
+      },
+      onGrown: (tree) => {
+        this.renderer.burst(tree.x + 0.5, tree.y + tree.height + 0.7, tree.z + 0.5, 0xffffff, 10, { spread: 2.0, rise: 2.4 });
+        this.toast('A bloomtree has grown — climb it');
+      },
+    });
+    this.player = new Player(this.world);
+    this.input = new Input(canvas, {
+      canPlay: () => this.state === 'playing',
+      onBreak: () => this.useTarget('break'),
+      onPlace: () => this.useTarget('place'),
+      onPlant: () => this.useTarget('plant'),
+      onSelect: (index) => { this.selected = index; this.updateHud(); },
+      onRestart: () => this.restart(),
+      onLockChange: (locked) => {
+        if (!locked && this.state === 'playing' && !this.shot) {
+          this.toast('Click to look around again');
+        }
+      },
+    });
+
+    this.state = 'title';
+    this.lives = RULES.lives;
+    this.seeds = RULES.seedStart;
+    this.inventory = { ...STARTER_BLOCKS };
+    this.selected = 0;
+    this.shardsCollected = 0;
+    this.sunLeft = RULES.sunSeconds;
+    this.elapsed = 0;
+    this.target = null;
+    this.toastTimer = 0;
+    this.toastText = '';
+    this.frames = 0;
+    this.time = 0;
+    this.hudAccumulator = 0;
+    this.orbitConfig = { center: { x: 0, y: 50, z: 0 }, radius: 42, height: 14, speed: 0.05, shift: 0 };
+
+    this.ui = {
       hud: document.getElementById('hud'),
       title: document.getElementById('title'),
       end: document.getElementById('end'),
-      crosshair: document.getElementById('crosshair'),
+      endKicker: document.getElementById('endKicker'),
+      endTitle: document.getElementById('endTitle'),
+      endSub: document.getElementById('endSub'),
+      endScore: document.getElementById('endScore'),
+      endTime: document.getElementById('endTime'),
+      endShards: document.getElementById('endShards'),
+      shardCount: document.getElementById('shardCount'),
+      shardPips: document.getElementById('shardPips'),
+      seedCount: document.getElementById('seedCount'),
+      livesChip: document.getElementById('livesChip'),
+      sunTime: document.getElementById('sunTime'),
+      sunChip: document.getElementById('sunChip'),
       hotbar: document.getElementById('hotbar'),
       toast: document.getElementById('toast'),
       hint: document.getElementById('hint'),
-      shardCount: document.getElementById('shard-count'),
-      seedCount: document.getElementById('seed-count'),
-      lives: document.getElementById('lives'),
-      timer: document.getElementById('timer'),
-      sunBadge: document.getElementById('sun-badge'),
-      endEyebrow: document.getElementById('end-eyebrow'),
-      endTitle: document.getElementById('end-title'),
-      endText: document.getElementById('end-text'),
-      endScore: document.getElementById('end-score'),
-      endTime: document.getElementById('end-time'),
-      endShards: document.getElementById('end-shards'),
-      play: document.getElementById('play'),
-      again: document.getElementById('again'),
+      flash: document.getElementById('flash'),
+      playButton: document.getElementById('playButton'),
+      againButton: document.getElementById('againButton'),
     };
 
-    this.renderer = new Renderer(this.canvas);
-    this.audio = new AudioEngine();
-    this.input = new Input(this.canvas, {
-      onBreak: () => this.breakTarget(),
-      onPlace: () => this.placeTarget(),
-      onPlant: () => this.plantTarget(),
-      onRestart: () => this.restart(),
-      onMute: () => this.toggleMute(),
-      onLook: (dx, dy) => this.player?.turn(dx, dy),
-      onHotbar: (index) => this.selectSlot(index),
-      onLockChange: (locked) => this.handleLock(locked),
-    });
-
-    this.state = 'title';
-    this.shotMode = false;
-    this.testMode = false;
-    this.stagedView = null;
-    this.clock = 0;
-    this.selected = 0;
-    this.target = null;
-    this.lastFrame = performance.now();
-    this.titleAngle = 0.4;
-    this.titleHeight = 41;
-    this.toastTimer = null;
-    this.hudCache = {};
-    this.needsResize = true;
-
-    this.buildLives();
+    this.buildPips();
     this.buildHotbar();
-    this.bindUi();
+    this.updateHud();
 
-    const urlSeed = Number(new URLSearchParams(window.location.search).get('seed'));
-    this.seed = Number.isFinite(urlSeed) && urlSeed !== 0 ? urlSeed : CONFIG.defaultSeed;
-    this.startRun(this.seed);
-    this.showTitle();
+    this.ui.playButton.addEventListener('click', () => this.begin());
+    this.ui.againButton.addEventListener('click', () => this.restart());
 
-    const shot = readShotParams();
-    if (shot) {
-      this.shotMode = true;
-      stageShot(this, shot.name, shot.seed);
-      this.armShotReady();
+    window.addEventListener('resize', () => this.renderer.resize());
+
+    this.buildTestApi();
+    window.__skybloom = this.testApi;
+
+    if (this.shot) {
+      stageShot(this, this.shot);
+      this.frozen = true;
     }
 
-    window.addEventListener('resize', () => {
-      this.needsResize = true;
-    });
-    document.addEventListener('visibilitychange', () => {
-      this.lastFrame = performance.now();
-    });
-
-    // The transcript check and the mechanic tests drive the game through this.
-    window.__skybloom = this;
-    window.__shotReady = Boolean(window.__shotReady);
-    requestAnimationFrame((now) => this.frame(now));
+    this.last = performance.now();
+    requestAnimationFrame((t) => this.loop(t));
   }
 
-  // ---------------------------------------------------------------- run setup
-
-  startRun(seed) {
-    this.seed = seed >>> 0;
-    this.world = new World(this.seed);
-    this.player = new Player(this.world);
-    this.player.spawnAt(this.world.spawn);
-    this.player.yaw = 1.14;
-    this.player.pitch = -0.04;
-
-    this.growth = new Growth(this.world, {
-      onPlant: (tree) => {
-        this.renderer.burstAt(tree.x, tree.y + 1, tree.z, {
-          color: 0xa8e27a,
-          count: 8,
-          speed: 1.3,
-          up: 1.8,
-          life: 0.8,
-        });
-      },
-      onGrowBlock: (spot) => {
-        if (Math.random() < 0.4) {
-          this.renderer.burstAt(spot.x, spot.y, spot.z, {
-            color: spot.id === BLOOM ? 0xffb7d8 : 0x8bdd7a,
-            count: 2,
-            speed: 1.1,
-            up: 1.4,
-            life: 0.7,
-            spread: 0.5,
-          });
-        }
-      },
-      onChime: (tree) => {
-        if (!this.shotMode) this.audio.play('grow', { pitch: tree.height });
-      },
-      onMature: (tree) => {
-        if (this.shotMode) return;
-        this.audio.play('grow', { pitch: tree.height + 4 });
-        this.renderer.burstAt(tree.x, tree.y + tree.height, tree.z, {
-          color: 0xffc2dd,
-          count: 16,
-          speed: 2.2,
-          up: 2.4,
-          life: 1.1,
-          spread: 1.2,
-        });
-        this.toast('Your bloomtree has flowered — climb it.');
-      },
-    });
-
-    this.renderer.setWorld(this.world);
-    this.renderer.held.visible = false;
-    this.inventory = {
-      shards: 0,
-      seeds: CONFIG.startSeeds,
-      lives: CONFIG.lives,
-      time: CONFIG.sunTime,
-    };
-    this.selected = 0;
-    this.target = null;
-    this.stagedView = null;
-    this.clock = 0;
-    this.selectSlot(0, true);
-    this.updateHud(true);
-    this.el.end.classList.add('hidden');
-  }
-
-  beginPlay() {
-    this.state = 'playing';
-    this.el.title.classList.add('hidden');
-    this.el.end.classList.add('hidden');
-    this.el.hud.classList.remove('hidden');
-    this.el.crosshair.classList.remove('hidden');
-    this.renderer.held.visible = !this.shotMode;
-    this.input.enabled = true;
-    this.updateHud(true);
-    if (!this.shotMode && !this.testMode) {
-      this.audio.ensure();
-      this.toast('Break turf for seeds · E plants · push into a bough to climb', 3600);
-    }
-  }
-
-  showTitle() {
-    this.state = 'title';
-    this.el.hud.classList.add('hidden');
-    this.el.crosshair.classList.add('hidden');
-    this.el.title.classList.remove('hidden');
-    this.el.end.classList.add('hidden');
-    this.renderer.held.visible = false;
-    this.input.enabled = true;
-    this.input.releaseLock();
-  }
-
-  restart() {
-    if (this.state === 'title' && !this.shotMode) {
-      this.beginPlay();
-      return;
-    }
-    this.startRun(this.seed);
-    this.beginPlay();
-    if (!this.shotMode && !this.testMode) {
-      this.audio.play('click');
-      this.input.requestLock();
-    }
-  }
-
-  toggleMute() {
-    const muted = this.audio.toggleMute();
-    this.toast(muted ? 'Sound off' : 'Sound on');
-  }
-
-  bindUi() {
-    this.el.play.addEventListener('click', () => {
-      this.audio.ensure();
-      this.audio.play('click');
-      this.beginPlay();
-      this.input.requestLock();
-    });
-    this.el.again.addEventListener('click', () => {
-      this.audio.play('click');
-      this.restart();
-      this.input.requestLock();
-    });
-    this.canvas.addEventListener('click', () => {
-      if (this.state === 'playing' && !this.shotMode) this.input.requestLock();
-    });
-    this.el.hotbar.addEventListener('click', (event) => {
-      const slot = event.target.closest('.slot');
-      if (slot) this.selectSlot(Number(slot.dataset.index));
-    });
-  }
-
-  handleLock(locked) {
-    if (this.shotMode || this.testMode) return;
-    if (!locked && this.state === 'playing') {
-      this.toast('Click the world to look around again', 2400);
-    }
-  }
-
-  buildLives() {
-    this.el.lives.innerHTML = '';
-    this.heartNodes = [];
-    for (let i = 0; i < CONFIG.lives; i++) {
-      const heart = document.createElement('span');
-      heart.className = 'heart';
-      this.el.lives.appendChild(heart);
-      this.heartNodes.push(heart);
+  buildPips() {
+    const container = this.ui.shardPips;
+    container.innerHTML = '';
+    for (let i = 0; i < RULES.shards; i++) {
+      const span = document.createElement('span');
+      span.className = 'pip';
+      container.appendChild(span);
     }
   }
 
   buildHotbar() {
-    this.el.hotbar.innerHTML = '';
-    this.slotNodes = [];
-    HOTBAR.forEach((id, index) => {
-      const def = blockDef(id);
-      const slot = document.createElement('button');
-      slot.type = 'button';
+    const container = this.ui.hotbar;
+    container.innerHTML = '';
+    for (let i = 0; i < HOTBAR.length; i++) {
+      const key = HOTBAR[i];
+      const def = DEFS[blockId(key)];
+      const slot = document.createElement('div');
       slot.className = 'slot';
-      slot.dataset.index = String(index);
-      slot.title = def.name;
+      slot.dataset.index = String(i);
       slot.innerHTML = `
-        <span class="key">${index + 1}</span>
-        <span class="swatch" style="background: linear-gradient(160deg, ${hex(def.top)}, ${hex(def.side)} 58%, ${hex(def.bottom)})"></span>
-        <span class="name">${def.name}</span>`;
-      this.el.hotbar.appendChild(slot);
-      this.slotNodes.push(slot);
-    });
-  }
-
-  selectSlot(index, quiet = false) {
-    if (!Number.isInteger(index) || index < 0 || index >= HOTBAR.length) return;
-    this.selected = index;
-    this.slotNodes.forEach((node, i) => node.classList.toggle('active', i === index));
-    const def = blockDef(HOTBAR[index]);
-    this.renderer.setHeldColor(def.top);
-    if (!quiet) {
-      this.audio.play('click');
-      this.updateHud(true);
+        <div class="key">${i + 1}</div>
+        <div class="swatch" style="background:${def.css.side};"></div>
+        <div class="count" data-count>0</div>
+        <div class="name" data-name>${def.name}</div>
+      `;
+      slot.addEventListener('click', () => { this.selected = i; this.updateHud(); });
+      container.appendChild(slot);
     }
   }
 
-  // ---------------------------------------------------------------- interactions
-
-  aimTarget() {
-    const eye = this.player.eye;
-    return this.world.raycast(eye, this.player.forwardVector(), CONFIG.reach);
+  begin() {
+    this.audio.ensure();
+    this.resetRun();
+    this.state = 'playing';
+    this.showTitleScreen(false);
+    this.showEndScreen(false);
+    this.ui.hud.classList.remove('hide');
+    this.ui.hud.classList.add('on');
+    this.input.requestLock();
+    this.toast('Grow the way up');
   }
 
-  updateTarget() {
-    this.target = this.aimTarget();
-    const hot = Boolean(this.target) && this.target.id !== AIR && this.target.id !== 8;
-    this.el.crosshair.classList.toggle('hot', hot);
+  resetRun() {
+    this.world.generate();
+    this.renderer.rebuildAll();
+    this.growth.clear();
+    this.player.reset(this.world.spawn);
+    this.lives = RULES.lives;
+    this.seeds = RULES.seedStart;
+    this.inventory = { ...STARTER_BLOCKS };
+    this.selected = 0;
+    this.shardsCollected = 0;
+    this.sunLeft = RULES.sunSeconds;
+    this.elapsed = 0;
+    this.target = null;
+    this.frozen = false;
+    this.updateHud();
   }
 
-  breakTarget() {
-    if (this.state !== 'playing') return false;
-    const hit = this.target ?? this.aimTarget();
-    if (!hit) return false;
-    const def = blockDef(hit.id);
-    if (!def || def.unbreakable) return false;
-
-    this.world.remove(hit.x, hit.y, hit.z);
-    this.renderer.burstAt(hit.x, hit.y, hit.z, {
-      color: def.breakParticle,
-      count: 12,
-      speed: 2.6,
-      up: 2.2,
-      life: 0.85,
-    });
-    if (!this.shotMode) this.audio.play('break');
-
-    let dropped = 0;
-    if (hit.id === BLOOM) {
-      dropped = 1 + (Math.random() < 0.6 ? 1 : 0);
-    } else if (def.seeds > 0 && Math.random() < CONFIG.seedDropChance) {
-      dropped = 1;
-    }
-    if (dropped > 0) {
-      this.inventory.seeds += dropped;
-      if (!this.shotMode) {
-        this.audio.play('seed');
-        this.toast(`+${dropped} seed${dropped > 1 ? 's' : ''}`);
-      }
-    }
-    this.updateHud(true);
-    return true;
-  }
-
-  placeTarget() {
-    if (this.state !== 'playing') return false;
-    const hit = this.target ?? this.aimTarget();
-    if (!hit) return false;
-    if (hit.normal.x === 0 && hit.normal.y === 0 && hit.normal.z === 0) return false;
-    const x = hit.x + hit.normal.x;
-    const y = hit.y + hit.normal.y;
-    const z = hit.z + hit.normal.z;
-    if (this.world.get(x, y, z) !== AIR) return false;
-    if (y > 68 || y < -10) return false;
-    if (this.player.intersectsBlock(x, y, z)) return false;
-
-    const id = HOTBAR[this.selected];
-    this.world.set(x, y, z, id);
-    this.renderer.burstAt(x, y, z, {
-      color: blockDef(id).top,
-      count: 5,
-      speed: 1.4,
-      up: 1.2,
-      life: 0.5,
-      spread: 0.3,
-    });
-    if (!this.shotMode) this.audio.play('place');
-    return true;
-  }
-
-  plantTarget() {
-    if (this.state !== 'playing') return false;
-    const hit = this.target ?? this.aimTarget();
-    if (!hit) return false;
-    if (hit.id !== GRASS && hit.id !== SOIL) {
-      if (!this.shotMode) this.toast('Seeds only take in turf or warm loam');
-      return false;
-    }
-    if (this.inventory.seeds <= 0) {
-      if (!this.shotMode) this.toast('No seeds — break turf or a petal bloom');
-      return false;
-    }
-    const tree = this.growth.plant(hit.x, hit.y, hit.z);
-    if (!tree) {
-      if (!this.shotMode) this.toast('Something is already growing here');
-      return false;
-    }
-    this.inventory.seeds -= 1;
-    if (!this.shotMode) {
-      this.audio.play('plant');
-      this.toast('Planted — it will climb out of the soil on its own', 2600);
-    }
-    this.updateHud(true);
-    return true;
-  }
-
-  // ---------------------------------------------------------------- simulation
-
-  tick(dt) {
-    if (this.state !== 'playing' || this.shotMode) return;
-    const move = this.heldInputOverride ?? this.input.movement();
-    this.player.update(dt, move);
-    this.growth.update(dt);
-    this.updateTarget();
-
-    const shard = this.world.shardNear(this.player.center, CONFIG.shardRadius);
-    if (shard) this.collectShard(shard);
-
-    this.inventory.time -= dt;
-    if (this.inventory.time <= 0) {
-      this.inventory.time = 0;
-      this.lose('sun');
-    } else if (this.player.pos.y < CONFIG.fallLimit) {
-      this.fall();
+  startState(stats) {
+    this.state = 'playing';
+    this.showTitleScreen(false);
+    this.showEndScreen(false);
+    this.ui.hud.classList.remove('hide');
+    this.ui.hud.classList.add('on');
+    this.resetRun();
+    if (stats) {
+      this.shardsCollected = stats.shards;
+      this.lives = stats.lives;
+      this.seeds = stats.seeds;
+      this.sunLeft = stats.sunLeft;
+      this.elapsed = RULES.sunSeconds - stats.sunLeft;
+      this.markShards(stats.shards >= RULES.shards ? this.world.shards.map((s) => s.index) : this.world.shards.slice(0, stats.shards).map((s) => s.index));
     }
     this.updateHud();
   }
 
-  collectShard(shard) {
-    if (!this.world.collectShard(shard)) return;
-    this.inventory.shards += 1;
-    this.renderer.burstAt(shard.x, shard.y, shard.z, {
-      color: 0xbdf6ff,
-      count: 22,
-      speed: 2.6,
-      up: 2.8,
-      life: 1.2,
-      spread: 0.9,
-    });
-    if (!this.shotMode) {
-      this.audio.play('pickup');
-      this.toast(`Sunshard ${this.inventory.shards}/${CONFIG.shardGoal} — ${shard.island} light gathered`, 2200);
+  showTitleScreen(show = true) {
+    this.ui.title.classList.toggle('hide', !show);
+    if (show) {
+      this.ui.hud.classList.remove('on');
+      this.ui.hud.classList.add('hide');
     }
-    this.updateHud(true);
-    if (this.inventory.shards >= CONFIG.shardGoal) this.win();
   }
 
-  fall() {
-    this.inventory.lives -= 1;
-    this.audio.play('fall');
-    if (this.inventory.lives <= 0) {
-      this.lose('fall');
+  showEndScreen(show = true) {
+    this.ui.end.classList.toggle('hide', !show);
+  }
+
+  showWinScreen(stats) {
+    this.state = 'won';
+    this.frozen = true;
+    this.showTitleScreen(false);
+    this.ui.hud.classList.remove('on');
+    this.ui.hud.classList.add('hide');
+    this.shardsCollected = RULES.shards;
+    this.lives = stats.lives;
+    this.markShards(this.world.shards.map((s) => s.index));
+    this.elapsed = stats.elapsed;
+    this.sunLeft = RULES.sunSeconds - stats.elapsed;
+    this.updateHud();
+    this.renderEnd(true, stats);
+    this.showEndScreen(true);
+  }
+
+  renderEnd(won, stats = {}) {
+    this.ui.end.classList.toggle('lost', !won);
+    this.ui.end.classList.toggle('won', won);
+    if (won) {
+      this.ui.endKicker.textContent = 'The sky is in bloom';
+      this.ui.endTitle.textContent = 'Skybloom in full';
+      this.ui.endSub.textContent = 'Every sunshard gathered before the sun set.';
+    } else {
+      this.ui.endKicker.textContent = 'The sky went dark';
+      this.ui.endTitle.textContent = 'The garden wilts';
+      this.ui.endSub.textContent = stats.reason || 'You ran out of lives or sunlight.';
+    }
+    this.ui.endScore.textContent = this.score().toLocaleString('en-US');
+    const minutes = Math.floor(this.elapsed / 60);
+    const seconds = Math.floor(this.elapsed % 60).toString().padStart(2, '0');
+    this.ui.endTime.textContent = `${minutes}:${seconds}`;
+    this.ui.endShards.textContent = `${this.shardsCollected}/${RULES.shards}`;
+  }
+
+  markShards(indices) {
+    const set = new Set(indices);
+    for (const shard of this.world.shards) {
+      shard.taken = set.has(shard.index);
+    }
+    this.shardsCollected = this.world.shards.filter((s) => s.taken).length;
+    this.renderer.syncShards();
+  }
+
+  syncStats(stats) {
+    this.shardsCollected = stats.shards;
+    this.lives = stats.lives;
+    this.seeds = stats.seeds;
+    this.sunLeft = stats.sunLeft;
+    this.elapsed = RULES.sunSeconds - stats.sunLeft;
+    this.markShards(stats.shards >= RULES.shards ? this.world.shards.map((s) => s.index) : this.world.shards.slice(0, stats.shards).map((s) => s.index));
+    this.updateHud();
+  }
+
+  score() {
+    const remaining = Math.max(0, this.sunLeft);
+    return this.shardsCollected * SCORE.shard + this.lives * SCORE.life + Math.floor(remaining) * SCORE.second;
+  }
+
+  step(dt) {
+    if (this.state !== 'playing' || this.frozen) return;
+    dt = Math.min(dt, 0.05);
+
+    const fell = this.player.update(dt, this.input);
+    if (fell) this.loseLife();
+
+    this.growth.update(dt);
+
+    this.elapsed += dt;
+    this.sunLeft = Math.max(0, RULES.sunSeconds - this.elapsed);
+    if (this.sunLeft <= 0) {
+      this.lose('The sun set before the last shard was gathered.');
       return;
     }
-    this.player.spawnAt(this.world.spawn);
-    this.player.yaw = 1.14;
-    this.player.pitch = -0.04;
-    this.audio.play('life');
-    this.renderer.burstAt(this.world.spawn.x, this.world.spawn.y + 1, this.world.spawn.z, {
-      color: 0xffd2e2,
-      count: 14,
-      speed: 1.6,
-      up: 2,
-      life: 0.9,
-    });
-    this.toast(`You fell through the clouds — ${this.inventory.lives} ${this.inventory.lives === 1 ? 'life' : 'lives'} left`, 2800);
-    this.updateHud(true);
+
+    this.collectShards();
+    this.target = this.aim();
+
+    this.hudAccumulator += dt;
+    if (this.hudAccumulator >= 0.12) {
+      this.hudAccumulator = 0;
+      this.updateHud();
+    }
+  }
+
+  loop(timeMs) {
+    const now = timeMs;
+    const dt = Math.min(0.05, (now - this.last) / 1000);
+    this.last = now;
+    this.frames++;
+
+    if (this.state === 'playing' && !this.frozen) {
+      const look = this.input.takeLook();
+      this.player.yaw -= look.x;
+      this.player.pitch = clamp(this.player.pitch - look.y, -1.45, 1.45);
+      this.step(dt);
+    } else if (this.state !== 'playing') {
+      this.input.clearLook();
+    }
+
+    this.renderer.update(dt, this.time || (this.time = 0));
+    this.time = (this.time || 0) + dt;
+
+    if (this.state === 'title' || this.state === 'won' || this.state === 'lost') {
+      const cfg = this.orbitConfig;
+      this.renderer.orbit(this.time, cfg.center, cfg.radius, cfg.height, cfg.speed, cfg.shift || 0);
+    } else {
+      this.renderer.follow(this.player);
+    }
+
+    this.renderer.setHighlight(this.target);
+    this.renderer.render();
+
+    this.toastTimer = Math.max(0, this.toastTimer - dt);
+    if (this.toastTimer <= 0) this.ui.toast.classList.remove('on');
+
+    if (this.shot && !this.shotReady && this.frames >= 6) {
+      this.shotReady = true;
+      window.__shotReady = true;
+    }
+
+    requestAnimationFrame((t) => this.loop(t));
+  }
+
+  aim() {
+    if (this.state !== 'playing') return null;
+    const eye = this.player.eye;
+    const dir = this.player.forwardVector();
+    return this.world.raycast(eye, dir, PHYSICS.reach);
+  }
+
+  useTarget(action) {
+    if (this.state !== 'playing' || this.frozen) return;
+    const hit = this.aim();
+    if (!hit) {
+      if (action === 'plant') this.toast('Aim at soil or grass');
+      return;
+    }
+    if (action === 'break') this.breakAt(hit.x, hit.y, hit.z);
+    else if (action === 'place') this.placeAt(hit.x + hit.nx, hit.y + hit.ny, hit.z + hit.nz);
+    else if (action === 'plant') this.plantAt(hit.x, hit.y, hit.z);
+  }
+
+  breakAt(x, y, z) {
+    const id = this.world.get(x, y, z);
+    if (!id) return false;
+    const def = DEFS[id];
+    if (!def) return false;
+    this.world.set(x, y, z, BLOCKS.air);
+    this.audio.breakBlock(def.key === 'grass' || def.key === 'soil' || def.key === 'sand');
+    this.renderer.burst(x + 0.5, y + 0.5, z + 0.5, def.top, 11, { spread: 1.9, rise: 1.8 });
+
+    const key = def.key;
+    if (key === 'grass' || key === 'soil') {
+      this.inventory[key] = (this.inventory[key] || 0) + 1;
+      if (Math.random() < 0.42) { this.seeds++; this.toast('Found a seed'); }
+    } else if (key === 'stone') {
+      this.inventory.stone = (this.inventory.stone || 0) + 1;
+    } else if (key === 'wood') {
+      this.inventory.wood = (this.inventory.wood || 0) + 1;
+    } else if (key === 'leaf') {
+      this.inventory.leaf = (this.inventory.leaf || 0) + 1;
+    } else if (key === 'sand') {
+      this.inventory.sand = (this.inventory.sand || 0) + 1;
+    } else if (key === 'bloom') {
+      const amount = this.growth.harvestBloom(x, y, z);
+      this.seeds += amount;
+      this.toast(`Harvested ${amount} seed${amount > 1 ? 's' : ''}`);
+    } else if (key === 'seed') {
+      this.seeds++;
+    } else if (key === 'crystal') {
+      this.toast('Crystal dust sparkles');
+    }
+    this.updateHud();
+    return true;
+  }
+
+  placeAt(x, y, z, keyOverride) {
+    const key = keyOverride || HOTBAR[this.selected];
+    const id = blockId(key);
+    if (!id) return false;
+    if (this.inventory[key] <= 0) {
+      this.toast(`No ${key} left`);
+      return false;
+    }
+    if (this.world.get(x, y, z) !== BLOCKS.air) return false;
+    if (this.world.blocksPlayer(x, y, z, this.player.pos)) return false;
+    if (this.world.set(x, y, z, id)) {
+      this.inventory[key]--;
+      this.audio.place();
+      this.renderer.burst(x + 0.5, y + 0.5, z + 0.5, DEFS[id].top, 4, { spread: 0.7, rise: 0.6, gravity: 6 });
+      this.updateHud();
+      return true;
+    }
+    return false;
+  }
+
+  plantAt(x, y, z) {
+    if (this.seeds <= 0) {
+      this.toast('No seeds left — mine soil or grass');
+      return false;
+    }
+    if (!this.world.isPlantableAt(x, y, z)) {
+      this.toast('Plant on soil or grass');
+      return false;
+    }
+    const tree = this.growth.plantAt(x, y, z);
+    if (!tree) return false;
+    this.seeds--;
+    this.audio.plant();
+    this.toast('Seedling planted — give it sunlight');
+    this.updateHud();
+    return true;
+  }
+
+  collectShards() {
+    for (const shard of this.world.shards) {
+      if (shard.taken) continue;
+      const dx = this.player.pos.x - shard.x;
+      const dy = (this.player.pos.y + 0.9) - shard.y;
+      const dz = this.player.pos.z - shard.z;
+      if (dx * dx + dy * dy + dz * dz < 1.45 * 1.45) {
+        shard.taken = true;
+        this.shardsCollected++;
+        this.audio.shard();
+        this.renderer.burst(shard.x, shard.y, shard.z, PALETTE.shard, 16, { spread: 2.4, rise: 2.8 });
+        this.toast(`Sunshard ${this.shardsCollected}/12`);
+        this.renderer.syncShards();
+        if (this.shardsCollected >= RULES.shards) {
+          this.win();
+          return;
+        }
+      }
+    }
+  }
+
+  loseLife() {
+    if (this.state !== 'playing') return;
+    this.lives = Math.max(0, this.lives - 1);
+    this.ui.flash.classList.add('on');
+    setTimeout(() => this.ui.flash.classList.remove('on'), 220);
+    this.audio.fall();
+    if (this.lives <= 0) {
+      this.lose('You fell too many times.');
+    } else {
+      this.player.reset(this.world.spawn);
+      this.toast(`You fell — ${this.lives} life${this.lives > 1 ? 's' : ''} left`);
+    }
+    this.updateHud();
   }
 
   win() {
-    if (this.state !== 'playing') return;
-    this.state = 'win';
-    this.input.releaseLock();
-    this.audio.play('win');
-    const elapsed = CONFIG.sunTime - this.inventory.time;
-    const score = this.inventory.shards * 500 + Math.round(this.inventory.time) * 10 + this.inventory.lives * 250;
-    this.showEnd({
-      eyebrow: 'The sky is yours',
-      title: 'Skybloom in full',
-      text: `Twelve sunshards gathered from the crowns of your own trees, in ${formatTime(elapsed)}. The isles are still blooming behind you.`,
-      score,
-      time: formatTime(elapsed),
-      shards: `${this.inventory.shards}/${CONFIG.shardGoal}`,
-    });
+    this.state = 'won';
+    this.frozen = true;
+    this.audio.win();
+    this.showEndScreen(true);
+    this.renderEnd(true);
+    this.ui.hud.classList.remove('on');
+    this.ui.hud.classList.add('hide');
+    document.exitPointerLock?.();
   }
 
   lose(reason) {
-    if (this.state !== 'playing') return;
-    this.state = 'lose';
-    this.input.releaseLock();
-    this.audio.play('lose');
-    const elapsed = CONFIG.sunTime - this.inventory.time;
-    const score = this.inventory.shards * 500 + Math.round(this.inventory.time) * 10;
-    const text =
-      reason === 'sun'
-        ? 'The sun sank below the islands before the last shard was yours. Plant earlier, climb sooner.'
-        : 'The last of your lives slipped into the clouds. The island keeps growing; give it another go.';
-    this.showEnd({
-      eyebrow: reason === 'sun' ? 'The sun has set' : 'Lost to the clouds',
-      title: reason === 'sun' ? 'Skybloom faded' : 'A long way down',
-      text,
-      score,
-      time: formatTime(elapsed),
-      shards: `${this.inventory.shards}/${CONFIG.shardGoal}`,
-    });
+    this.state = 'lost';
+    this.frozen = true;
+    this.audio.lose();
+    this.renderEnd(false, { reason });
+    this.showEndScreen(true);
+    this.ui.hud.classList.remove('on');
+    this.ui.hud.classList.add('hide');
+    document.exitPointerLock?.();
   }
 
-  showEnd({ eyebrow, title, text, score, time, shards }) {
-    this.el.endEyebrow.textContent = eyebrow;
-    this.el.endTitle.textContent = title;
-    this.el.endText.textContent = text;
-    this.el.endScore.textContent = score.toLocaleString('en-US');
-    this.el.endTime.textContent = time;
-    this.el.endShards.textContent = shards;
-    this.el.end.classList.remove('hidden');
-    this.el.hud.classList.add('hidden');
-    this.el.crosshair.classList.add('hidden');
-    this.renderer.held.visible = false;
-  }
-
-  // ---------------------------------------------------------------- HUD
-
-  setHudValues(values) {
-    if (!values) return;
-    if (values.shards !== undefined) this.inventory.shards = values.shards;
-    if (values.seeds !== undefined) this.inventory.seeds = values.seeds;
-    if (values.lives !== undefined) this.inventory.lives = values.lives;
-    if (values.time !== undefined) this.inventory.time = values.time;
-    this.updateHud(true);
-  }
-
-  updateHud(force = false) {
-    const inv = this.inventory;
-    const values = {
-      shards: `${inv.shards}/${CONFIG.shardGoal}`,
-      seeds: String(inv.seeds),
-      time: formatTime(inv.time),
-      lives: inv.lives,
-      low: inv.time <= 60,
-    };
-    if (!force && this.hudCache.time === values.time && this.hudCache.shards === values.shards &&
-        this.hudCache.seeds === values.seeds && this.hudCache.lives === values.lives &&
-        this.hudCache.low === values.low) {
-      return;
-    }
-    this.hudCache = values;
-    this.el.shardCount.textContent = values.shards.split('/')[0];
-    this.el.seedCount.textContent = values.seeds;
-    this.el.timer.textContent = values.time;
-    this.el.sunBadge.classList.toggle('low', values.low);
-    this.heartNodes.forEach((heart, i) => heart.classList.toggle('lost', i >= values.lives));
-  }
-
-  toast(text, ms = 1800) {
-    if (this.shotMode) return;
-    const node = this.el.toast;
-    node.textContent = text;
-    node.classList.add('show');
-    clearTimeout(this.toastTimer);
-    this.toastTimer = setTimeout(() => node.classList.remove('show'), ms);
-  }
-
-  // ---------------------------------------------------------------- frame loop
-
-  frame(now) {
-    const raw = (now - this.lastFrame) / 1000;
-    this.lastFrame = now;
-    const dt = Math.min(0.05, Math.max(0, raw));
-    this.clock += dt;
-
-    if (this.needsResize) {
-      this.needsResize = false;
-      this.renderer.resize();
-    }
-
-    if (!this.testMode) this.tick(dt);
-    this.renderScene(dt);
-    this.renderer.render();
-    requestAnimationFrame((next) => this.frame(next));
-  }
-
-  renderScene(dt) {
-    const renderer = this.renderer;
-    if (this.stagedView) {
-      renderer.setView(this.stagedView.position, this.stagedView.target);
-      renderer.sky.position.copy(renderer.camera.position);
-      renderer.highlight.visible = false;
-      renderer.updateAmbient(dt, this.world);
-      return;
-    }
+  restart() {
     if (this.state === 'title') {
-      const angle = this.titleAngle + this.clock * 0.035;
-      const radius = 28;
-      renderer.setView(
-        {
-          x: Math.cos(angle) * radius,
-          y: this.titleHeight + Math.sin(this.clock * 0.22) * 1.2,
-          z: Math.sin(angle) * radius,
-        },
-        { x: -6, y: 33, z: -5 },
-      );
-      renderer.sky.position.copy(renderer.camera.position);
-      renderer.highlight.visible = false;
-      renderer.held.visible = false;
-      renderer.updateAmbient(dt, this.world);
+      this.begin();
       return;
     }
-    renderer.update(dt, {
-      player: this.player,
-      world: this.world,
-      target: this.state === 'playing' ? this.target : null,
-      title: false,
+    this.resetRun();
+    this.state = 'playing';
+    this.showTitleScreen(false);
+    this.showEndScreen(false);
+    this.ui.hud.classList.remove('hide');
+    this.ui.hud.classList.add('on');
+    this.input.requestLock();
+    this.toast('A fresh garden grows');
+  }
+
+  teleport(x, y, z) {
+    this.player.pos = { x, y, z };
+    this.player.vel = { x: 0, y: 0, z: 0 };
+  }
+
+  toast(text) {
+    this.toastText = text;
+    this.ui.toast.textContent = text;
+    this.ui.toast.classList.add('on');
+    this.toastTimer = 2.4;
+  }
+
+  clearToast() {
+    this.toastTimer = 0;
+    this.ui.toast.classList.remove('on');
+  }
+
+  updateHud() {
+    this.ui.shardCount.textContent = this.shardsCollected;
+    const pips = this.ui.shardPips.children;
+    for (let i = 0; i < pips.length; i++) {
+      pips[i].classList.toggle('on', i < this.shardsCollected);
+    }
+    this.ui.seedCount.textContent = this.seeds;
+
+    const hearts = [];
+    for (let i = 0; i < RULES.lives; i++) {
+      hearts.push(`<span class="heart${i < this.lives ? '' : ' lost'}">♥</span>`);
+    }
+    this.ui.livesChip.innerHTML = hearts.join(' ');
+
+    const minutes = Math.floor(this.sunLeft / 60);
+    const seconds = Math.floor(this.sunLeft % 60).toString().padStart(2, '0');
+    this.ui.sunTime.textContent = `${minutes}:${seconds}`;
+    this.ui.sunChip.classList.toggle('low', this.sunLeft < 60);
+
+    const slots = this.ui.hotbar.querySelectorAll('.slot');
+    slots.forEach((slot, index) => {
+      const key = HOTBAR[index];
+      const count = this.inventory[key] || 0;
+      slot.classList.toggle('active', index === this.selected);
+      slot.classList.toggle('empty', count <= 0);
+      const countEl = slot.querySelector('[data-count]');
+      if (countEl) countEl.textContent = count;
     });
   }
 
-  armShotReady() {
-    let frames = 0;
-    const ready = () => {
-      frames += 1;
-      if (frames > 3) {
-        this.renderer.resize();
-        this.renderer.render();
-        window.__shotReady = true;
-        return;
-      }
-      requestAnimationFrame(ready);
+  buildTestApi() {
+    const self = this;
+    this.testApi = {
+      app: self,
+      state: () => self.state,
+      shards: () => self.shardsCollected,
+      lives: () => self.lives,
+      seeds: () => self.seeds,
+      sunLeft: () => self.sunLeft,
+      elapsed: () => self.elapsed,
+      inventory: () => ({ ...self.inventory }),
+      position: () => ({ ...self.player.pos }),
+      score: () => self.score(),
+      breakAt: (x, y, z) => self.breakAt(x, y, z),
+      placeAt: (x, y, z, key) => self.placeAt(x, y, z, key),
+      plantAt: (x, y, z) => self.plantAt(x, y, z),
+      step: (dt) => self.step(dt || 0.05),
+      restart: () => self.restart(),
+      teleport: (x, y, z) => self.teleport(x, y, z),
+      collectShard: (index) => {
+        const shard = self.world.shards[index];
+        if (!shard || shard.taken) return false;
+        shard.taken = true;
+        self.shardsCollected++;
+        self.renderer.syncShards();
+        self.updateHud();
+        return true;
+      },
+      collectAll: () => {
+        for (const shard of self.world.shards) {
+          if (!shard.taken) {
+            shard.taken = true;
+            self.shardsCollected++;
+          }
+        }
+        self.renderer.syncShards();
+        self.updateHud();
+      },
+      setInput: (values) => { Object.assign(self.input, values); },
+      ground: (x, z) => self.world.topSolid(Math.floor(x), Math.floor(z)),
+      world: self.world,
+      player: self.player,
+      growth: self.growth,
+      renderer: self.renderer,
+      input: self.input,
     };
-    requestAnimationFrame(ready);
-    if (document.fonts?.ready) document.fonts.ready.then(() => this.renderer.resize());
   }
 }
 
-function hex(value) {
-  return `#${value.toString(16).padStart(6, '0')}`;
-}
-
-export function boot() {
-  return new Skybloom();
-}
-
-boot();
+const app = new App();
+window.__skybloom = app.testApi;
+export default app;

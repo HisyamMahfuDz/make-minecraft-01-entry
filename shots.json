@@ -2,21 +2,21 @@
   {
     "file": "screenshots/1-start.jpg",
     "query": "?shot=start&seed=7",
-    "scene": "Title screen over Hearth Isle: the Skybloom wordmark, Play button, the four-step how-to and the 12-sunshard goal, with three bloomtrees already flowering on the island and the drifted isles beyond."
+    "scene": "Title screen over Hearth Isle: the Skybloom wordmark, Play button, the four-step how-to and the 12-sunshard goal, with bloomtrees flowering across the island, petal blooms in the grass and Drift Isle floating beyond."
   },
   {
     "file": "screenshots/2-play.jpg",
     "query": "?shot=play&seed=7",
-    "scene": "In-game first-person HUD at 6/12 sunshards and 4:37 of sunlight, standing on Hearth Isle beside a nearly grown bloomtree whose canopy has just reached a glowing sunshard, with a petal bloom pod, the island edge and Drift Isle behind."
+    "scene": "First-person HUD at 6/12 sunshards, 9 seeds and 4:37 of sunlight, standing on Hearth Isle before a fully grown bloomtree whose crown is flowering; a sunshard glows beside the canopy with Drift Isle and the open sky behind."
   },
   {
     "file": "screenshots/3-grow.jpg",
     "query": "?shot=grow&seed=7",
-    "scene": "Climbing view on a fully grown bloomtree at 9/12 sunshards, looking up past the canopy to the sunshard its crown has grown into, with more shards trailing across the sky and Drift Isle below."
+    "scene": "Looking up a bloomwood at 9/12 sunshards and 3:53 of sunlight, pink bloom pods along the crown and a sunshard glowing above the treetop, with growth motes drifting down toward the grass."
   },
   {
     "file": "screenshots/4-win.jpg",
     "query": "?shot=win&seed=7",
-    "scene": "Win screen over the blooming home island: 'Skybloom in full', score 8,079, time 5:12, 12/12 sunshards and the Grow again button, framed by flowering bloomtrees and floating sunshards."
+    "scene": "Win screen over the blooming home island: 'Skybloom in full', score 7,172, time 5:12, 12/12 sunshards and the Grow again button, framed by flowering bloomtrees and Drift Isle."
   }
 ]

@@ -1,153 +1,124 @@
-// Every sound in Skybloom is grown from oscillators and noise: no audio files,
-// no network. The context starts on the player's first gesture so nothing is
-// blocked by the browser's autoplay rules.
+// Procedural sound. No audio files: every effect is a short synthesised
+// envelope, so the game stays one folder of text and still has a voice.
 
-export class AudioEngine {
+export class AudioKit {
   constructor() {
     this.ctx = null;
     this.master = null;
     this.muted = false;
-    this.noise = null;
-    this.lastAt = 0;
   }
 
   ensure() {
     if (!this.ctx) {
       const Ctx = window.AudioContext || window.webkitAudioContext;
       if (!Ctx) return null;
-      this.ctx = new Ctx();
-      this.master = this.ctx.createGain();
-      this.master.gain.value = 0.3;
-      this.master.connect(this.ctx.destination);
+      try {
+        this.ctx = new Ctx();
+        this.master = this.ctx.createGain();
+        this.master.gain.value = 0.32;
+        this.master.connect(this.ctx.destination);
+      } catch {
+        return null;
+      }
     }
     if (this.ctx.state === 'suspended') this.ctx.resume().catch(() => {});
     return this.ctx;
   }
 
-  setMuted(muted) {
-    this.muted = muted;
-    if (this.master) this.master.gain.value = muted ? 0 : 0.3;
+  get ready() {
+    return Boolean(this.ctx) && !this.muted;
   }
 
-  toggleMute() {
-    this.setMuted(!this.muted);
-    return this.muted;
-  }
-
-  noiseBuffer(ctx) {
-    if (this.noise) return this.noise;
-    const length = Math.floor(ctx.sampleRate * 1.2);
-    const buffer = ctx.createBuffer(1, length, ctx.sampleRate);
-    const data = buffer.getChannelData(0);
-    for (let i = 0; i < length; i++) data[i] = Math.random() * 2 - 1;
-    this.noise = buffer;
-    return buffer;
-  }
-
-  tone({ freq, endFreq = freq, dur = 0.2, type = 'sine', gain = 0.2, delay = 0, attack = 0.008 }) {
-    const ctx = this.ensure();
-    if (!ctx || this.muted) return;
-    const t0 = ctx.currentTime + delay;
-    const osc = ctx.createOscillator();
-    const amp = ctx.createGain();
+  blip(from, to, duration, type = 'sine', level = 0.2, delay = 0) {
+    if (!this.ensure()) return;
+    const now = this.ctx.currentTime + delay;
+    const osc = this.ctx.createOscillator();
+    const gain = this.ctx.createGain();
     osc.type = type;
-    osc.frequency.setValueAtTime(Math.max(20, freq), t0);
-    if (endFreq !== freq) osc.frequency.exponentialRampToValueAtTime(Math.max(20, endFreq), t0 + dur);
-    amp.gain.setValueAtTime(0.0001, t0);
-    amp.gain.exponentialRampToValueAtTime(gain, t0 + attack);
-    amp.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
-    osc.connect(amp);
-    amp.connect(this.master);
-    osc.start(t0);
-    osc.stop(t0 + dur + 0.02);
+    osc.frequency.setValueAtTime(Math.max(30, from), now);
+    osc.frequency.exponentialRampToValueAtTime(Math.max(30, to), now + duration);
+    gain.gain.setValueAtTime(0.0001, now);
+    gain.gain.exponentialRampToValueAtTime(level, now + 0.012);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + duration);
+    osc.connect(gain).connect(this.master);
+    osc.start(now);
+    osc.stop(now + duration + 0.03);
   }
 
-  noiseBurst({ dur = 0.18, gain = 0.2, cutoff = 1400, q = 0.8, delay = 0, sweep = 0 }) {
-    const ctx = this.ensure();
-    if (!ctx || this.muted) return;
-    const t0 = ctx.currentTime + delay;
-    const src = ctx.createBufferSource();
-    src.buffer = this.noiseBuffer(ctx);
-    const filter = ctx.createBiquadFilter();
-    filter.type = 'lowpass';
-    filter.frequency.setValueAtTime(cutoff, t0);
-    if (sweep) filter.frequency.exponentialRampToValueAtTime(Math.max(60, cutoff + sweep), t0 + dur);
-    filter.Q.value = q;
-    const amp = ctx.createGain();
-    amp.gain.setValueAtTime(gain, t0);
-    amp.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
-    src.connect(filter);
-    filter.connect(amp);
-    amp.connect(this.master);
-    src.start(t0);
-    src.stop(t0 + dur + 0.02);
-  }
-
-  play(name, options = {}) {
-    const ctx = this.ensure();
-    if (!ctx || this.muted) return;
-    const now = ctx.currentTime;
-    // Keep chatter (many blocks breaking at once) from building into a wall of sound.
-    if (now - this.lastAt < 0.012 && name !== 'win' && name !== 'lose') return;
-    this.lastAt = now;
-
-    switch (name) {
-      case 'break':
-        this.noiseBurst({ dur: 0.16, gain: 0.24, cutoff: 1800, sweep: -900 });
-        this.tone({ freq: 150, endFreq: 80, dur: 0.14, type: 'triangle', gain: 0.12 });
-        break;
-      case 'place':
-        this.tone({ freq: 240, endFreq: 150, dur: 0.1, type: 'triangle', gain: 0.14 });
-        this.noiseBurst({ dur: 0.06, gain: 0.08, cutoff: 900 });
-        break;
-      case 'plant':
-        this.tone({ freq: 420, endFreq: 620, dur: 0.16, type: 'sine', gain: 0.13 });
-        this.tone({ freq: 620, endFreq: 880, dur: 0.16, type: 'sine', gain: 0.07, delay: 0.07 });
-        break;
-      case 'grow': {
-        const base = options.pitch ?? 0;
-        const notes = [392, 494, 587, 784];
-        notes.forEach((freq, i) => {
-          this.tone({ freq: freq * (1 + base * 0.02), dur: 0.5, type: 'sine', gain: 0.075, delay: 0.09 * i });
-        });
-        break;
-      }
-      case 'pickup':
-        this.tone({ freq: 880, dur: 0.18, type: 'triangle', gain: 0.1 });
-        this.tone({ freq: 1320, dur: 0.26, type: 'sine', gain: 0.08, delay: 0.05 });
-        this.tone({ freq: 1760, dur: 0.3, type: 'sine', gain: 0.05, delay: 0.11 });
-        break;
-      case 'seed':
-        this.tone({ freq: 660, endFreq: 990, dur: 0.12, type: 'sine', gain: 0.08 });
-        break;
-      case 'fall':
-        this.tone({ freq: 520, endFreq: 70, dur: 0.75, type: 'sawtooth', gain: 0.06 });
-        this.noiseBurst({ dur: 0.7, gain: 0.08, cutoff: 500, sweep: -380 });
-        break;
-      case 'climb':
-        this.tone({ freq: 180, endFreq: 230, dur: 0.08, type: 'triangle', gain: 0.05 });
-        break;
-      case 'win': {
-        const chord = [261.6, 329.6, 392, 523.3, 659.3];
-        chord.forEach((freq, i) => {
-          this.tone({ freq, dur: 1.1, type: 'sine', gain: 0.08, delay: i * 0.12 });
-          this.tone({ freq: freq * 2, dur: 0.7, type: 'triangle', gain: 0.03, delay: i * 0.12 });
-        });
-        break;
-      }
-      case 'lose':
-        [392, 329.6, 261.6, 196].forEach((freq, i) => {
-          this.tone({ freq, endFreq: freq * 0.94, dur: 0.55, type: 'triangle', gain: 0.08, delay: i * 0.16 });
-        });
-        break;
-      case 'click':
-        this.tone({ freq: 520, dur: 0.05, type: 'square', gain: 0.04 });
-        break;
-      case 'life':
-        this.tone({ freq: 300, endFreq: 120, dur: 0.5, type: 'sawtooth', gain: 0.09 });
-        break;
-      default:
-        break;
+  noise(duration, cutoff = 900, level = 0.18, delay = 0) {
+    if (!this.ensure()) return;
+    const now = this.ctx.currentTime + delay;
+    const length = Math.max(1, Math.floor(this.ctx.sampleRate * duration));
+    const buffer = this.ctx.createBuffer(1, length, this.ctx.sampleRate);
+    const data = buffer.getChannelData(0);
+    for (let i = 0; i < length; i++) {
+      data[i] = (Math.random() * 2 - 1) * (1 - i / length);
     }
+    const source = this.ctx.createBufferSource();
+    source.buffer = buffer;
+    const filter = this.ctx.createBiquadFilter();
+    filter.type = 'lowpass';
+    filter.frequency.setValueAtTime(cutoff, now);
+    const gain = this.ctx.createGain();
+    gain.gain.setValueAtTime(level, now);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + duration);
+    source.connect(filter).connect(gain).connect(this.master);
+    source.start(now);
+  }
+
+  breakBlock(soft = false) {
+    this.noise(soft ? 0.14 : 0.2, soft ? 620 : 1100, 0.2);
+    this.blip(soft ? 190 : 150, 70, 0.12, 'triangle', 0.12);
+  }
+
+  place() {
+    this.blip(210, 165, 0.09, 'triangle', 0.16);
+    this.noise(0.06, 500, 0.08);
+  }
+
+  plant() {
+    this.blip(420, 640, 0.16, 'sine', 0.14);
+    this.blip(640, 760, 0.12, 'sine', 0.08, 0.08);
+  }
+
+  grow(stage = 1) {
+    const notes = [523.25, 659.25, 783.99, 987.77];
+    const note = notes[Math.min(notes.length - 1, stage - 1)];
+    this.blip(note, note * 1.02, 0.5, 'sine', 0.13);
+    this.blip(note * 2, note * 2, 0.35, 'triangle', 0.04, 0.03);
+  }
+
+  pickup() {
+    this.blip(880, 1170, 0.12, 'sine', 0.14);
+    this.blip(1170, 1560, 0.16, 'sine', 0.12, 0.06);
+  }
+
+  shard() {
+    this.blip(784, 1175, 0.24, 'sine', 0.16);
+    this.blip(1175, 1568, 0.32, 'triangle', 0.1, 0.1);
+    this.blip(2349, 2349, 0.4, 'sine', 0.05, 0.18);
+  }
+
+  fall() {
+    this.blip(520, 70, 0.55, 'sawtooth', 0.16);
+    this.noise(0.35, 320, 0.12, 0.05);
+  }
+
+  win() {
+    const notes = [523.25, 659.25, 783.99, 1046.5, 1318.5];
+    notes.forEach((note, i) => this.blip(note, note, 0.6, 'triangle', 0.11, i * 0.12));
+  }
+
+  lose() {
+    const notes = [392, 329.63, 261.63, 196];
+    notes.forEach((note, i) => this.blip(note, note * 0.98, 0.5, 'sawtooth', 0.08, i * 0.16));
+  }
+
+  click() {
+    this.blip(680, 720, 0.05, 'square', 0.05);
+  }
+
+  tick() {
+    this.blip(1040, 1100, 0.04, 'sine', 0.03);
   }
 }

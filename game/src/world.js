@@ -1,285 +1,220 @@
-// Skybloom's voxel world: three floating islands of turf, loam and slate, a ring
-// of loose rocks in the sky, and twelve sunshards hanging above the high ground.
-// The world owns the block map; meshing lives in render.js.
+// The voxel world: three floating islands grown from a seed, a sparse block
+// map, the sunshard anchors hovering above them, and the ray the player aims.
 
-import { CONFIG, ISLANDS } from './config.js';
-import { AIR, GRASS, SOIL, STONE, BLOOM, SAND, CRYSTAL, isSolid, isClimbable } from './blocks.js';
-import { Rng, hashString, valueNoise } from './random.js';
-
-const keyOf = (x, y, z) => `${x},${y},${z}`;
+import { ISLANDS, SHARD_SPOTS, RULES, DEFAULT_SEED } from './config.js';
+import { BLOCKS, isSolid, isPlantable } from './blocks.js';
+import { makeRng, noise2, hash3 } from './random.js';
 
 export class World {
-  constructor(seed) {
+  constructor(seed = DEFAULT_SEED) {
     this.seed = seed >>> 0;
     this.blocks = new Map();
+    this.islands = [];
     this.shards = [];
-    this.spawn = { x: 0.5, y: 40, z: 0.5 };
-    this.revision = 0;
-    this.islands = ISLANDS;
+    this.dirty = new Set();
+    this.spawn = { x: 0.5, y: 50, z: 0.5 };
     this.generate();
   }
 
-  // ---------------------------------------------------------------- block map
+  key(x, y, z) {
+    return `${x},${y},${z}`;
+  }
 
   get(x, y, z) {
-    return this.blocks.get(keyOf(x, y, z)) ?? AIR;
+    return this.blocks.get(this.key(x, y, z)) ?? BLOCKS.air;
   }
 
   set(x, y, z, id) {
-    if (id === AIR) {
-      if (this.blocks.delete(keyOf(x, y, z))) this.revision++;
-      return;
+    const key = this.key(x, y, z);
+    if (id === BLOCKS.air) {
+      if (!this.blocks.has(key)) return false;
+      this.blocks.delete(key);
+    } else {
+      if (this.blocks.get(key) === id) return false;
+      this.blocks.set(key, id);
     }
-    this.blocks.set(keyOf(x, y, z), id);
-    this.revision++;
+    for (const island of this.islands) {
+      if (
+        x >= island.minX && x <= island.maxX && z >= island.minZ && z <= island.maxZ &&
+        y >= island.minY && y <= island.maxY
+      ) {
+        this.dirty.add(island.id);
+        break;
+      }
+    }
+    return true;
   }
 
-  remove(x, y, z) {
-    return this.set(x, y, z, AIR);
+  takeDirty() {
+    const ids = [...this.dirty];
+    this.dirty.clear();
+    return ids;
   }
 
-  solidAt(x, y, z) {
+  isSolid(x, y, z) {
     return isSolid(this.get(x, y, z));
   }
 
-  climbableAt(x, y, z) {
-    return isClimbable(this.get(x, y, z));
-  }
-
-  // Highest block in a column, searching down from the sky.
-  topAt(x, z, fromY = 72) {
-    for (let y = fromY; y > -8; y--) {
-      if (this.get(x, y, z) !== AIR) return y;
-    }
-    return -7;
-  }
-
-  countBlocks() {
-    return this.blocks.size;
-  }
-
-  // ---------------------------------------------------------------- generation
-
   generate() {
-    const base = hashString(`skybloom:${this.seed}`);
-    this.islands.forEach((island, index) => {
-      this.buildIsland(island, base + index * 7919, index);
-    });
-    this.buildSkyRocks(base + 424242);
-    this.placeShards(base + 9001);
-    this.placePods(base + 7331);
+    this.blocks.clear();
+    this.islands = [];
+    this.shards = [];
+    const index = ISLANDS.map((def, i) => ({ ...def, index: i }));
 
-    const home = ISLANDS[0];
-    const top = this.topAt(home.cx, home.cz);
-    this.spawn = { x: home.cx + 0.5, y: top + 1.05, z: home.cz + 0.5 };
-    // Keep the first step clear of any pod that generation dropped nearby.
-    for (let dx = -1; dx <= 1; dx++) {
-      for (let dz = -1; dz <= 1; dz++) {
-        for (let dy = 1; dy <= 3; dy++) {
-          if (this.get(home.cx + dx, top + dy, home.cz + dz) === BLOOM) {
-            this.remove(home.cx + dx, top + dy, home.cz + dz);
+    for (const island of index) {
+      const rng = makeRng(this.seed * 31 + island.index * 977 + 13);
+      const minY = island.top - island.depth - 6;
+      const record = {
+        ...island,
+        minX: island.cx - island.radius - 1,
+        maxX: island.cx + island.radius + 1,
+        minZ: island.cz - island.radius - 1,
+        maxZ: island.cz + island.radius + 1,
+        minY,
+        maxY: island.top + 28,
+      };
+
+      const surfaceAt = new Map();
+      for (let dz = -island.radius; dz <= island.radius; dz++) {
+        for (let dx = -island.radius; dx <= island.radius; dx++) {
+          const dist = Math.sqrt(dx * dx + dz * dz) / island.radius;
+          if (dist > 1) continue;
+          const wx = island.cx + dx;
+          const wz = island.cz + dz;
+          const n = noise2(wx * 0.17 + island.index * 7.3, wz * 0.17 - island.index * 3.1, this.seed);
+          const mound = Math.round(n * 2.2 - dist * dist * 2.2);
+          const surface = island.top + mound;
+          surfaceAt.set(`${dx},${dz}`, surface);
+          const thickness = Math.max(2, Math.round((1 - dist * dist) * island.depth + (n - 0.5) * 3));
+          const shore = dist > 0.84;
+          for (let y = surface; y >= surface - thickness; y--) {
+            const depth = surface - y;
+            let id = BLOCKS.stone;
+            if (depth === 0) id = shore ? BLOCKS.sand : BLOCKS.grass;
+            else if (depth <= 2) id = shore ? BLOCKS.sand : BLOCKS.soil;
+            this.blocks.set(this.key(wx, y, wz), id);
           }
         }
       }
-    }
-  }
 
-  buildIsland(island, seed, index) {
-    const rng = new Rng(seed);
-    const radius = island.radius;
-    const span = Math.ceil(radius) + 3;
-    const wobbleSeed = seed + 101;
-    const rollSeed = seed + 202;
-    const sandSeed = seed + 303;
-    const depthScale = 0.55 + rng.float(0, 0.35);
+      record.surfaceAt = surfaceAt;
+      this.islands.push(record);
 
-    for (let dx = -span; dx <= span; dx++) {
-      for (let dz = -span; dz <= span; dz++) {
-        const d = Math.hypot(dx, dz);
-        const wobble = (valueNoise(dx * 0.17, dz * 0.17, wobbleSeed) - 0.5) * 3.2;
-        const edge = radius + wobble;
-        if (d > edge) continue;
-        // A ragged lip: skip some blocks right at the rim so the underside reads as torn rock.
-        const rim = edge - d;
-        if (rim < 0.9 && valueNoise(dx * 0.7, dz * 0.7, wobbleSeed + 9) < 0.34) continue;
+      // Wild bloom flowers: pink dots that make the islands feel alive already.
+      for (let i = 0; i < 18; i++) {
+        const dx = Math.round((rng() * 2 - 1) * island.radius * 0.82);
+        const dz = Math.round((rng() * 2 - 1) * island.radius * 0.82);
+        const surface = surfaceAt.get(`${dx},${dz}`);
+        if (surface === undefined) continue;
+        const wx = island.cx + dx;
+        const wz = island.cz + dz;
+        if (this.get(wx, surface, wz) === BLOCKS.grass && this.get(wx, surface + 1, wz) === BLOCKS.air) {
+          this.blocks.set(this.key(wx, surface + 1, wz), BLOCKS.bloom);
+        }
+      }
 
-        const roll = valueNoise(dx * 0.22, dz * 0.22, rollSeed);
-        let surface = island.top + Math.round((roll - 0.5) * 2.2);
-        if (rim < 1.4) surface -= 1;
-        if (rim < 0.7) surface -= 1;
-
-        const taper = 1 - Math.min(1, d / Math.max(edge, 1));
-        const depth = 2 + Math.round(taper * island.depth * depthScale);
-        const sandy = rim < 2.4 && valueNoise(dx * 0.55 + 17, dz * 0.55 - 9, sandSeed) > 0.62;
-        const topBlock = sandy ? SAND : GRASS;
-
-        this.set(island.cx + dx, surface, island.cz + dz, topBlock);
-        for (let k = 1; k <= depth; k++) {
-          const id = k <= 2 ? (sandy ? SAND : SOIL) : STONE;
-          this.set(island.cx + dx, surface - k, island.cz + dz, id);
+      // A handful of boulders and crystal outcrops so the islands read as places.
+      for (let i = 0; i < 5; i++) {
+        const dx = Math.round((rng() * 2 - 1) * island.radius * 0.7);
+        const dz = Math.round((rng() * 2 - 1) * island.radius * 0.7);
+        const surface = surfaceAt.get(`${dx},${dz}`);
+        if (surface === undefined) continue;
+        const wx = island.cx + dx;
+        const wz = island.cz + dz;
+        if (island.id === 'high' && i < 3) {
+          this.blocks.set(this.key(wx, surface + 1, wz), BLOCKS.crystal);
+        } else if (this.get(wx, surface + 1, wz) === BLOCKS.air) {
+          this.blocks.set(this.key(wx, surface + 1, wz), BLOCKS.stone);
         }
       }
     }
 
-    // A few pale boulders on the larger islands to break up the meadow.
-    if (index === 0) {
-      const rocks = rng.int(3, 5);
-      for (let i = 0; i < rocks; i++) {
-        const a = rng.float(0, Math.PI * 2);
-        const d = rng.float(radius * 0.35, radius * 0.72);
-        const x = Math.round(island.cx + Math.cos(a) * d);
-        const z = Math.round(island.cz + Math.sin(a) * d);
-        const top = this.topAt(x, z);
-        if (this.get(x, top, z) === CRYSTAL) continue;
-        this.set(x, top + 1, z, STONE);
-        if (rng.chance(0.6)) this.set(x + 1, top + 1, z, STONE);
-        if (rng.chance(0.4)) this.set(x, top + 2, z, STONE);
-      }
-    }
+    this.spawn = this.findSpawn();
+    this.placeShards();
   }
 
-  // Small stone clumps drifting between the islands: scenery, not platforms.
-  buildSkyRocks(seed) {
-    const rng = new Rng(seed);
-    for (let i = 0; i < 9; i++) {
-      const a = rng.float(0, Math.PI * 2);
-      const dist = rng.float(16, 46);
-      const cx = Math.round(Math.cos(a) * dist);
-      const cz = Math.round(Math.sin(a) * dist);
-      const cy = rng.int(16, 27);
-      const n = rng.int(2, 5);
-      for (let k = 0; k < n; k++) {
-        const x = cx + rng.int(-1, 1);
-        const z = cz + rng.int(-1, 1);
-        const y = cy + rng.int(0, 1);
-        if (this.get(x, y, z) === AIR) this.set(x, y, z, STONE);
-      }
-    }
+  findSpawn() {
+    const island = this.islands[0];
+    const surface = this.topSolid(0, 0, island.top + 6);
+    return { x: 0.5, y: surface + 1.05, z: 0.5 };
   }
 
-  placeShards(seed) {
-    const rng = new Rng(seed);
-    this.shards = [];
-    const heights = [
-      [5, 6, 7, 8],
-      [5, 6, 7, 8],
-      [4, 5, 6, 7],
-    ];
-    ISLANDS.forEach((island, index) => {
-      const angles = [0.6, 2.1, 3.5, 5.1];
-      heights[index].forEach((height, slot) => {
-        const a = angles[slot] + rng.float(-0.24, 0.24);
-        const d = island.radius * rng.float(0.34, 0.68);
-        const x = Math.round(island.cx + Math.cos(a) * d);
-        const z = Math.round(island.cz + Math.sin(a) * d);
-        const ground = this.topAt(x, z);
-        const y = ground + height;
-        this.set(x, y, z, CRYSTAL);
-        this.shards.push({
-          id: this.shards.length,
-          x,
-          y,
-          z,
-          island: island.name,
-          collected: false,
-        });
+  topSolid(x, z, from = 90) {
+    for (let y = from; y >= -30; y--) {
+      if (this.isSolid(x, y, z)) return y;
+    }
+    return from;
+  }
+
+  placeShards() {
+    const rng = makeRng(this.seed ^ 0x5f3759df);
+    SHARD_SPOTS.forEach((spot, i) => {
+      const ground = this.topSolid(spot.x, spot.z);
+      this.shards.push({
+        index: i,
+        x: spot.x + 0.5,
+        y: ground + 1 + spot.h,
+        z: spot.z + 0.5,
+        taken: false,
+        phase: rng() * Math.PI * 2,
+        island: this.islandAt(spot.x, spot.z)?.id ?? 'hearth',
       });
     });
   }
 
-  placePods(seed) {
-    const rng = new Rng(seed);
-    ISLANDS.forEach((island, index) => {
-      const pods = index === 0 ? 2 : 1;
-      for (let i = 0; i < pods; i++) {
-        const a = rng.float(0, Math.PI * 2);
-        const d = island.radius * rng.float(0.2, 0.55);
-        const x = Math.round(island.cx + Math.cos(a) * d);
-        const z = Math.round(island.cz + Math.sin(a) * d);
-        const top = this.topAt(x, z);
-        if (this.get(x, top + 1, z) !== AIR) continue;
-        this.set(x, top + 1, z, BLOOM);
-      }
+  islandAt(x, z) {
+    return this.islands.find((island) => {
+      const dx = x - island.cx;
+      const dz = z - island.cz;
+      return dx * dx + dz * dz <= island.radius * island.radius;
     });
   }
 
-  // ---------------------------------------------------------------- picking
+  groundFor(x, z) {
+    const y = this.topSolid(Math.floor(x), Math.floor(z));
+    return { x, z, y };
+  }
 
-  // Voxel DDA: walk the ray block by block and report the first non-air hit with
-  // the face it entered through.
-  raycast(origin, direction, maxDist = CONFIG.reach) {
-    const dir = direction;
-    let x = Math.floor(origin.x);
-    let y = Math.floor(origin.y);
-    let z = Math.floor(origin.z);
+  isPlantableAt(x, y, z) {
+    return isPlantable(this.get(x, y, z)) && this.get(x, y + 1, z) === BLOCKS.air;
+  }
 
-    const stepX = dir.x > 0 ? 1 : dir.x < 0 ? -1 : 0;
-    const stepY = dir.y > 0 ? 1 : dir.y < 0 ? -1 : 0;
-    const stepZ = dir.z > 0 ? 1 : dir.z < 0 ? -1 : 0;
-
-    const deltaX = stepX === 0 ? Infinity : Math.abs(1 / dir.x);
-    const deltaY = stepY === 0 ? Infinity : Math.abs(1 / dir.y);
-    const deltaZ = stepZ === 0 ? Infinity : Math.abs(1 / dir.z);
-
-    let maxX = stepX === 0 ? Infinity : (stepX > 0 ? x + 1 - origin.x : origin.x - x) * deltaX;
-    let maxY = stepY === 0 ? Infinity : (stepY > 0 ? y + 1 - origin.y : origin.y - y) * deltaY;
-    let maxZ = stepZ === 0 ? Infinity : (stepZ > 0 ? z + 1 - origin.z : origin.z - z) * deltaZ;
-
-    let nx = 0;
-    let ny = 0;
-    let nz = 0;
-    let travel = 0;
-
-    for (let guard = 0; guard < 160; guard++) {
-      const id = this.get(x, y, z);
-      if (id !== AIR) return { x, y, z, id, normal: { x: nx, y: ny, z: nz }, distance: travel };
-      if (travel > maxDist) break;
-      if (maxX <= maxY && maxX <= maxZ) {
-        x += stepX;
-        travel = maxX;
-        maxX += deltaX;
-        nx = -stepX;
-        ny = 0;
-        nz = 0;
-      } else if (maxY <= maxZ) {
-        y += stepY;
-        travel = maxY;
-        maxY += deltaY;
-        nx = 0;
-        ny = -stepY;
-        nz = 0;
-      } else {
-        z += stepZ;
-        travel = maxZ;
-        maxZ += deltaZ;
-        nx = 0;
-        ny = 0;
-        nz = -stepZ;
+  // A fine-stepping ray is plenty for a 6.5 block reach and never misses a face.
+  raycast(origin, dir, maxDist = 6.5) {
+    const step = 0.035;
+    let dx = Math.floor(origin.x);
+    let dy = Math.floor(origin.y);
+    let dz = Math.floor(origin.z);
+    let last = { x: dx, y: dy, z: dz };
+    for (let t = 0; t <= maxDist; t += step) {
+      const x = Math.floor(origin.x + dir.x * t);
+      const y = Math.floor(origin.y + dir.y * t);
+      const z = Math.floor(origin.z + dir.z * t);
+      if (x !== dx || y !== dy || z !== dz) {
+        const id = this.get(x, y, z);
+        if (isSolid(id)) {
+          return {
+            x, y, z, id, distance: t,
+            nx: last.x - x, ny: last.y - y, nz: last.z - z,
+          };
+        }
+        dx = x; dy = y; dz = z;
+        last = { x, y, z };
       }
-      if (travel > maxDist) break;
     }
     return null;
   }
 
-  shardNear(point, radius = CONFIG.shardRadius) {
-    for (const shard of this.shards) {
-      if (shard.collected) continue;
-      const dx = shard.x + 0.5 - point.x;
-      const dy = shard.y + 0.5 - point.y;
-      const dz = shard.z + 0.5 - point.z;
-      if (dx * dx + dy * dy + dz * dz <= radius * radius) return shard;
-    }
-    return null;
+  // Can a block-sized box be placed here without touching the player?
+  blocksPlayer(x, y, z, pos, radius = 0.32, height = 1.72) {
+    return !(
+      x + 1 <= pos.x - radius || x >= pos.x + radius ||
+      z + 1 <= pos.z - radius || z >= pos.z + radius ||
+      y + 1 <= pos.y || y >= pos.y + height
+    );
   }
 
-  collectShard(shard) {
-    if (!shard || shard.collected) return false;
-    shard.collected = true;
-    this.remove(shard.x, shard.y, shard.z);
-    return true;
-  }
-
-  collectedCount() {
-    return this.shards.filter((s) => s.collected).length;
+  treeSway(x, y, z) {
+    return hash3(x, y, z, this.seed) * 0.04;
   }
 }
