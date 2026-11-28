@@ -3,14 +3,274 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Pocket Quarry</title>
+<title>Skybloom — the sky is soil</title>
 <style>
-  html, body { margin: 0; height: 100%; overflow: hidden; background: #11141b; }
-  #game { position: fixed; inset: 0; width: 100%; height: 100%; object-fit: contain; display: block; touch-action: none; }
+  :root {
+    --ink: #0b1726;
+    --deep: #12233d;
+    --cream: #fff7e6;
+    --pink: #ff8fd6;
+    --sky: #8fe8ff;
+    --gold: #ffd166;
+    --leaf: #7fdc8f;
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0; height: 100%; overflow: hidden;
+    background: #0b1726; color: var(--cream);
+    font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+    -webkit-user-select: none; user-select: none;
+  }
+  #game { position: fixed; inset: 0; width: 100%; height: 100%; display: block; cursor: crosshair; }
+  .hidden { display: none !important; }
+  button { font: inherit; color: inherit; cursor: pointer; }
+
+  /* ---------------------------------------------------------------- HUD */
+  #hud { position: fixed; inset: 0; pointer-events: none; }
+  .hud-top {
+    position: absolute; top: 16px; left: 50%; transform: translateX(-50%);
+    display: flex; align-items: center; gap: 8px; flex-wrap: wrap; justify-content: center;
+    max-width: 96vw;
+  }
+  .stat {
+    display: flex; align-items: center; gap: 8px;
+    padding: 7px 14px 7px 11px;
+    background: rgba(9, 20, 36, 0.62);
+    border: 1px solid rgba(255, 247, 230, 0.17);
+    border-radius: 999px;
+    font-size: 12px; letter-spacing: 0.09em; text-transform: uppercase;
+    box-shadow: 0 6px 24px rgba(4, 10, 20, 0.35), inset 0 1px rgba(255,255,255,0.05);
+    backdrop-filter: blur(7px);
+    white-space: nowrap;
+  }
+  .stat b { color: var(--cream); font-size: 14px; letter-spacing: 0.04em; }
+  .stat .label { opacity: 0.72; }
+  .stat.urgent { border-color: rgba(255, 120, 90, 0.75); color: #ffd3c4; animation: pulse 1s infinite; }
+  @keyframes pulse { 50% { box-shadow: 0 0 18px rgba(255, 110, 80, 0.5); } }
+  .icon { width: 15px; height: 15px; display: inline-block; flex: none; }
+  .icon.shard {
+    background: linear-gradient(145deg, #ffffff, #8ff2ff 45%, #3fb4e0);
+    transform: rotate(45deg); border-radius: 3px;
+    box-shadow: 0 0 10px rgba(143, 242, 255, 0.9);
+  }
+  .icon.seed {
+    background: radial-gradient(circle at 35% 35%, #ffd9f2, #ff8fd6 55%, #c43c96);
+    border-radius: 50%; box-shadow: 0 0 9px rgba(255, 143, 214, 0.7);
+  }
+  .icon.sun {
+    background: radial-gradient(circle, #fff8d6, #ffd166 45%, rgba(255, 170, 60, 0));
+    border-radius: 50%; box-shadow: 0 0 12px rgba(255, 209, 102, 0.85);
+  }
+  .lives { display: flex; gap: 5px; margin-left: 2px; }
+  .life { width: 10px; height: 10px; border-radius: 50%; background: linear-gradient(160deg, #ffd9f2, #ff8fd6); box-shadow: 0 0 8px rgba(255, 143, 214, 0.8); transition: 0.25s; }
+  .life.lost { background: rgba(255, 247, 230, 0.13); box-shadow: none; }
+
+  #hint {
+    position: absolute; left: 18px; bottom: 18px;
+    font-size: 11px; letter-spacing: 0.06em; line-height: 1.75;
+    color: rgba(255, 247, 230, 0.72); text-transform: uppercase;
+    text-shadow: 0 1px 5px rgba(4, 10, 20, 0.8);
+  }
+  #hint b { color: var(--gold); font-weight: 600; }
+
+  #crosshair {
+    position: absolute; left: 50%; top: 50%; width: 24px; height: 24px;
+    transform: translate(-50%, -50%); opacity: 0.92; pointer-events: none;
+  }
+  #crosshair::before, #crosshair::after {
+    content: ""; position: absolute; background: rgba(255, 247, 230, 0.92);
+    box-shadow: 0 0 4px rgba(11, 23, 38, 0.9);
+  }
+  #crosshair::before { left: 11px; top: 2px; width: 2px; height: 7px; border-radius: 1px; }
+  #crosshair::after { left: 11px; bottom: 2px; width: 2px; height: 7px; border-radius: 1px; }
+  #crosshair span { position: absolute; left: 2px; top: 11px; width: 7px; height: 2px; border-radius: 1px; background: rgba(255, 247, 230, 0.92); box-shadow: 0 0 4px rgba(11, 23, 38, 0.9); }
+  #crosshair span:last-child { left: 15px; }
+
+  #toast {
+    position: absolute; left: 50%; bottom: 116px; transform: translate(-50%, 8px);
+    max-width: 78vw; text-align: center;
+    padding: 9px 20px; border-radius: 999px;
+    background: rgba(9, 20, 36, 0.74); border: 1px solid rgba(255, 247, 230, 0.18);
+    font-size: 13px; letter-spacing: 0.03em; opacity: 0;
+    transition: opacity 0.25s, transform 0.25s; pointer-events: none;
+    backdrop-filter: blur(6px);
+  }
+  #toast.show { opacity: 1; transform: translate(-50%, 0); }
+
+  #hotbar {
+    position: absolute; left: 50%; bottom: 22px; transform: translateX(-50%);
+    display: flex; gap: 8px; pointer-events: none;
+  }
+  .slot {
+    width: 66px; height: 78px; border-radius: 11px; position: relative;
+    background: rgba(9, 20, 36, 0.62);
+    border: 2px solid rgba(255, 247, 230, 0.14);
+    display: flex; flex-direction: column; align-items: center; justify-content: flex-end;
+    padding: 7px 5px 6px; transition: transform 0.14s, border-color 0.14s, box-shadow 0.14s;
+    backdrop-filter: blur(6px);
+  }
+  .slot.selected {
+    border-color: var(--gold); transform: translateY(-7px);
+    box-shadow: 0 10px 26px rgba(4, 10, 20, 0.5), 0 0 20px rgba(255, 209, 102, 0.35);
+  }
+  .slot .key { position: absolute; top: 3px; left: 6px; font-size: 10px; opacity: 0.55; }
+  .slot .swatch {
+    width: 36px; height: 34px; border-radius: 6px; margin-bottom: 4px;
+    box-shadow: inset 0 2px rgba(255, 255, 255, 0.28), inset 0 -5px rgba(0, 0, 0, 0.3);
+  }
+  .slot .name { font-size: 9px; letter-spacing: 0.07em; text-transform: uppercase; opacity: 0.75; white-space: nowrap; }
+  .slot .count { font-size: 12px; font-weight: 700; color: var(--gold); line-height: 1.15; }
+  .slot.empty .swatch { opacity: 0.3; filter: grayscale(0.5); }
+  .slot.empty .count { color: rgba(255, 247, 230, 0.38); }
+
+  /* ---------------------------------------------------------------- screens */
+  .screen {
+    position: fixed; inset: 0; z-index: 5;
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    text-align: center; padding: 28px;
+  }
+  #title-screen {
+    pointer-events: auto;
+    background:
+      radial-gradient(ellipse at 50% 42%, rgba(9, 22, 40, 0.08) 0%, rgba(7, 15, 28, 0.66) 74%, rgba(5, 11, 21, 0.9) 100%);
+  }
+  .title-mark {
+    font-family: "Palatino Linotype", Palatino, "Book Antiqua", Georgia, serif;
+    font-weight: 700; font-size: clamp(58px, 10vw, 124px); line-height: 0.84;
+    letter-spacing: 0.14em; margin-left: 0.14em;
+    color: var(--cream);
+    text-shadow: 0 0 60px rgba(143, 232, 255, 0.32), 0 10px 0 rgba(6, 16, 30, 0.35);
+  }
+  .title-mark em { display: block; font-style: normal; color: var(--pink); font-size: 0.58em; letter-spacing: 0.44em; margin-left: 0.44em; margin-top: 0.16em; text-shadow: 0 0 50px rgba(255, 143, 214, 0.45); }
+  .tagline {
+    margin: 16px 0 20px; font-family: Georgia, serif; font-style: italic;
+    font-size: clamp(15px, 1.7vw, 20px); color: rgba(255, 247, 230, 0.92); letter-spacing: 0.04em;
+    text-shadow: 0 2px 14px rgba(4, 10, 20, 0.85);
+  }
+  #play-button {
+    pointer-events: auto;
+    padding: 14px 54px; border-radius: 999px; border: 1px solid rgba(255, 247, 230, 0.55);
+    background: linear-gradient(135deg, #ffd166, #ff9f8a 52%, #ff8fd6);
+    color: #351327; font-weight: 800; font-size: 17px; letter-spacing: 0.28em; text-transform: uppercase;
+    box-shadow: 0 12px 34px rgba(255, 143, 214, 0.3), inset 0 2px rgba(255, 255, 255, 0.55);
+    transition: transform 0.15s, box-shadow 0.15s;
+  }
+  #play-button:hover { transform: translateY(-2px) scale(1.02); box-shadow: 0 16px 44px rgba(255, 143, 214, 0.45), inset 0 2px rgba(255, 255, 255, 0.55); }
+  .howto {
+    margin-top: 22px; max-width: 780px;
+    display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px 22px;
+    padding: 14px 20px; border-radius: 16px;
+    background: rgba(7, 17, 31, 0.55); border: 1px solid rgba(255, 247, 230, 0.12);
+    backdrop-filter: blur(6px); font-size: 11.5px; line-height: 1.55; color: rgba(255, 247, 230, 0.8);
+    text-align: left;
+  }
+  .howto b { color: var(--gold); font-weight: 600; }
+  .howto .wide { grid-column: 1 / -1; }
+  .howto .twist { color: var(--pink); }
+  .goal { margin: 12px 0 0; max-width: 660px; font-size: 12.5px; line-height: 1.55; color: rgba(255, 247, 230, 0.62); }
+  .goal b { color: var(--sky); }
+  .best { margin: 12px 0 0; font-size: 11px; letter-spacing: 0.18em; text-transform: uppercase; color: rgba(255, 209, 102, 0.75); }
+  .foot { position: absolute; bottom: 16px; font-size: 10px; letter-spacing: 0.16em; text-transform: uppercase; color: rgba(255, 247, 230, 0.32); }
+
+  .veil {
+    background: radial-gradient(ellipse at 50% 45%, rgba(7, 16, 30, 0.28), rgba(5, 11, 21, 0.86) 80%);
+    backdrop-filter: blur(2px);
+  }
+  .end-card, .pause-card {
+    width: min(620px, 94vw);
+    padding: 34px 38px 30px; border-radius: 22px;
+    background: linear-gradient(165deg, rgba(18, 35, 61, 0.96), rgba(10, 21, 38, 0.97));
+    border: 1px solid rgba(255, 247, 230, 0.16);
+    box-shadow: 0 30px 80px rgba(3, 8, 16, 0.65), inset 0 1px rgba(255, 255, 255, 0.06);
+  }
+  .kicker { margin: 0 0 6px; font-size: 11px; letter-spacing: 0.42em; text-transform: uppercase; color: var(--sky); }
+  #end-title { margin: 6px 0 10px; font-family: "Palatino Linotype", Georgia, serif; font-size: clamp(32px, 5vw, 48px); letter-spacing: 0.04em; }
+  #end-title.win { color: var(--pink); text-shadow: 0 0 44px rgba(255, 143, 214, 0.35); }
+  #end-title.lose { color: #ffb59c; }
+  #end-copy { margin: 0 auto 20px; max-width: 480px; font-size: 14px; line-height: 1.65; color: rgba(255, 247, 230, 0.72); }
+  .stats { display: flex; gap: 12px; justify-content: center; flex-wrap: wrap; margin: 22px 0 26px; }
+  .stat-card {
+    min-width: 118px; padding: 12px 14px; border-radius: 13px;
+    background: rgba(7, 16, 30, 0.6); border: 1px solid rgba(255, 247, 230, 0.1);
+  }
+  .stat-card .v { font-size: 25px; font-weight: 700; color: var(--cream); letter-spacing: 0.03em; }
+  .stat-card .k { margin-top: 3px; font-size: 9.5px; letter-spacing: 0.2em; text-transform: uppercase; color: rgba(255, 247, 230, 0.5); }
+  #restart-button, #resume-button {
+    padding: 12px 36px; border-radius: 999px; border: 1px solid rgba(255, 247, 230, 0.4);
+    background: linear-gradient(135deg, #ffd166, #ffb08a); color: #351327;
+    font-weight: 800; letter-spacing: 0.16em; text-transform: uppercase; font-size: 13px;
+    box-shadow: 0 10px 28px rgba(255, 209, 102, 0.2);
+  }
+  #restart-button span { opacity: 0.6; margin-left: 10px; font-size: 11px; }
+  .pause-card { text-align: center; }
+  .pause-card h2 { margin: 4px 0 14px; font-family: "Palatino Linotype", Georgia, serif; font-size: 34px; }
+  .pause-card p { margin: 0 0 22px; color: rgba(255, 247, 230, 0.7); font-size: 14px; }
+
+  @media (max-width: 860px) {
+    .howto { grid-template-columns: 1fr 1fr; }
+  }
+  @media (max-width: 720px) {
+    .howto { grid-template-columns: 1fr; }
+    .slot { width: 54px; height: 68px; }
+    .slot .swatch { width: 28px; height: 26px; }
+    #hint { display: none; }
+  }
 </style>
 </head>
 <body>
-<canvas id="game" aria-label="Pocket Quarry: dig through the block ground, place blocks and bring up six gems"></canvas>
+<canvas id="game" aria-label="Skybloom: a first-person voxel sky where planted seeds grow into climbable bloomtrees"></canvas>
+
+<div id="hud" class="hidden">
+  <div class="hud-top">
+    <div class="stat"><span class="icon shard"></span><b id="shard-count">0/12</b><span class="label">sunshards</span></div>
+    <div class="stat" id="timer-stat"><span class="icon sun"></span><b id="timer">8:00</b><span class="label">sun</span></div>
+    <div class="stat"><span class="icon seed"></span><b id="seed-count">4</b><span class="label">seeds</span></div>
+    <div class="stat"><span class="label">lives</span><span class="lives" id="lives"></span></div>
+  </div>
+  <div id="crosshair"><span></span><span></span></div>
+  <div id="toast"></div>
+  <div id="hint"><b>LMB</b> break · <b>RMB</b> place<br><b>E</b> plant seed · <b>1–6</b> pouch<br><b>Space</b> jump / climb wood · <b>R</b> restart</div>
+  <div id="hotbar"></div>
+</div>
+
+<div id="title-screen" class="screen">
+  <div class="title-mark">SKY<em>BLOOM</em></div>
+  <p class="tagline">The sky is soil. Plant the climb.</p>
+  <button id="play-button">Play</button>
+  <div class="howto">
+    <div><b>WASD</b> walk · <b>Space</b> jump</div>
+    <div><b>Mouse</b> look · <b>Shift</b> run</div>
+    <div><b>Left click</b> break a block</div>
+    <div><b>Right click</b> place a block</div>
+    <div><b>1–6</b> choose your pouch block</div>
+    <div><b>E</b> plant a seed on grass or soil</div>
+    <div class="wide twist">Seeds grow in 20–40 seconds into climbable bloomwood trees. Hold <b>Space</b> beside wood or leaves to climb. Break the pink blooms for more seeds.</div>
+  </div>
+  <p class="goal">Gather <b>12 sunshards</b> from the high islands before the sun sets. Some hang on stone spires: build your way up, or grow a tree and climb it.</p>
+  <p class="best" id="best-score"></p>
+  <p class="foot">A make.fun entry · original blocks, art and sound</p>
+</div>
+
+<div id="end-screen" class="screen veil hidden">
+  <div class="end-card">
+    <p class="kicker" id="end-kicker">THE SKY BLOOMS</p>
+    <h2 id="end-title">Skybloom</h2>
+    <p id="end-copy"></p>
+    <div class="stats" id="end-stats"></div>
+    <button id="restart-button">Bloom again <span>R</span></button>
+  </div>
+</div>
+
+<div id="pause-screen" class="screen veil hidden">
+  <div class="pause-card">
+    <p class="kicker">PAUSED</p>
+    <h2>Skybloom</h2>
+    <p>The sun waits while you do. Click resume to keep climbing.</p>
+    <button id="resume-button">Resume</button>
+  </div>
+</div>
+
+<script src="./vendor/three.min.js"></script>
 <script type="module" src="./src/main.js"></script>
 </body>
 </html>

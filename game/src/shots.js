@@ -1,78 +1,152 @@
-// The screenshot scenes behind ?shot=start|play|end. Each one starts a fresh world from the seed
-// and plays the real rules forward: the digger walks, digs a shaft down toward the nearest gems and
-// builds a few blocks (the sand falls, as the twist says), so the same seed always gives the same frame.
-import { GEM, LAVA, STEP } from './config.js';
-import { MODE_PLAY, MODE_TITLE } from './game.js';
+// The four staged views behind ?shot=start|play|grow|win&seed=N. Each one builds a deterministic
+// little scene out of the real world and real growth code, then poses the real camera for the shot.
 
-/** Hold the controls for `seconds` of play. */
-function play(game, seconds, controls) {
-  for (let t = 0; t < seconds; t += STEP) game.step(STEP, { move: 0, jump: false, slot: -1, dig: false, place: false, mouse: { x: 0, y: 0 }, ...controls });
+import { AIR, DIRT, GRASS, SAND, STONE, WOOD } from './blocks.js';
+import { buildBloomtree } from './growth.js';
+
+function top(world, x, z) {
+  return world.surfaceY(x, z);
 }
 
-/** Dig straight down under the digger (both columns its body stands on) `depth` tiles, a tile at a time, falling as it goes. */
-function digDown(game, depth) {
-  for (let i = 0; i < depth; i += 1) {
-    const b = game.player.body;
-    const y = Math.floor(b.y + 1.75);
-    game.digAt(Math.floor(b.x), y);
-    game.digAt(Math.floor(b.x + 0.74), y);
-    play(game, 0.3, {});
+/** Grow a full bloomwood tree on the surface at (x, z) and return what it planted. */
+function growTree(world, x, z, seed, height) {
+  const ground = top(world, x, z);
+  if (ground < 0) return null;
+  return buildBloomtree(world, x, ground, z, seed, { height, radius: 2 });
+}
+
+/** Stage a sprout at a chosen point in its growth, using the game's own growth entry. */
+function stageSprout(game, x, z, progress) {
+  const ground = top(game.world, x, z);
+  if (ground < 0) return null;
+  const plant = game.growth.plant(x, ground, z);
+  plant.progress = progress;
+  plant.time = plant.duration * progress;
+  plant.stage = progress < 0.34 ? 0 : progress < 0.67 ? 1 : 2;
+  return plant;
+}
+
+/** Take a sunshard without the pickup fanfare, for a scene that starts part-way through a run. */
+function quietlyTake(game, index) {
+  const crystal = game.world.crystals[index];
+  if (!crystal || crystal.taken) return;
+  crystal.taken = true;
+  game.world.set(crystal.x, crystal.y, crystal.z, AIR);
+  game.shards += 1;
+}
+
+function smallBuild(world) {
+  const stones = [
+    [34, 57, 2],
+    [35, 56, 1],
+    [36, 56, 1],
+    [36, 55, 2],
+    [37, 54, 1],
+  ];
+  for (const [x, z, height] of stones) {
+    const ground = top(world, x, z);
+    if (ground < 0) continue;
+    for (let i = 1; i <= height; i += 1) world.set(x, ground + i, z, STONE);
+  }
+  const soil = [[33, 58, DIRT], [32, 59, GRASS], [35, 58, DIRT], [36, 60, SAND]];
+  for (const [x, z, block] of soil) {
+    const ground = top(world, x, z);
+    if (ground >= 0) world.set(x, ground, z, block);
   }
 }
 
-/** Dig the cells beside the digger, `steps` columns toward `side` (-1 or 1), walking into the gap. */
-function tunnel(game, side, steps) {
-  for (let i = 0; i < steps; i += 1) {
-    const b = game.player.body;
-    const x = Math.floor(b.x + 0.35) + side;
-    const y = Math.floor(b.y + 1.2);
-    game.digAt(x, y);
-    game.digAt(x, y - 1);
-    play(game, 0.1, { move: side });
-  }
+/** A high, wide view of all three islands for the win screen. */
+function widePose(game) {
+  game.view.poseCamera([6, 36, 90], [37, 31, 43]);
 }
 
-/**
- * Set `game` to the named scene (start, play or end; any other name is start), returning the best time
- * the screen shows.
- */
+/** The title cover: the home island's grove in front, the middle terrace and high crown beyond. */
+function titlePose(game) {
+  game.view.poseCamera([46, 31, 76], [27, 33, 48]);
+}
+
 export function stageShot(name, game) {
-  game.reset();
-  if (name !== 'play' && name !== 'end') {
-    game.run.mode = MODE_TITLE;
-    return 0;
-  }
-  game.run.mode = MODE_PLAY;
-  play(game, 0.5, {});
-  // Walk to the column above the shallowest gem and dig down to its row, then tunnel to it.
-  const b = game.player.body;
-  const gems = game.world.state.gems.slice().sort((p, q) => p[1] - q[1] || Math.abs(p[0] - b.x) - Math.abs(q[0] - b.x));
-  const [gx, gy] = gems[0];
-  const side = gx > b.x ? 1 : -1;
-  for (let i = 0; i < 400 && Math.floor(game.player.body.x + 0.35) !== gx - side * 3; i += 1) play(game, 0.05, { move: side, jump: true });
-  play(game, 0.6, {});
-  digDown(game, Math.max(0, gy - Math.floor(game.player.body.y + 1.7) + 1));
-  tunnel(game, side, 4);
-  if (game.world.get(gx, gy) === GEM) game.digAt(gx, gy);
-  // Build a short stair back up: dirt, then sand on it, which holds; sand placed over the gap would drop.
-  game.run.slot = 0;
-  const px = Math.floor(game.player.body.x + 0.35) - side;
-  const py = Math.floor(game.player.body.y);
-  game.placeAt(px, py);
-  game.run.slot = 1;
-  game.placeAt(px, py - 1);
-  play(game, 1.2, {});
-  game.run.time += 71;
-  game.run.message = `Gem ${game.run.gems} of 6`;
-  if (name === 'end') {
-    // Head for the nearest lava pool and dig down into it, as a greedy digger does: the run ends in the lava.
-    let lavaX = -1;
-    for (let x = 0; x < game.world.width; x += 1) if (game.world.get(x, game.world.height - 3) === LAVA && (lavaX < 0 || Math.abs(x - game.player.body.x) < Math.abs(lavaX - game.player.body.x))) lavaX = x;
-    const way = lavaX > game.player.body.x ? 1 : -1;
-    for (let i = 0; i < 60 && (lavaX + 0.5 - (game.player.body.x + 0.375)) * way > 0.5; i += 1) tunnel(game, way, 1);
-    for (let i = 0; i < 60 && game.run.mode === MODE_PLAY; i += 1) digDown(game, 1);
-    game.run.time += 40;
-  }
-  return 0;
-}
+  const world = game.world;
+  game.shotMode = true;
+  game.target = null;
+  game.toast('', 0);
 
+  if (name === 'start') {
+    game.state = 'title';
+    growTree(world, 24, 52, 9101, 8);
+    growTree(world, 34, 48, 9203, 7);
+    growTree(world, 21, 60, 9307, 6);
+    stageSprout(game, 29, 57, 0.55);
+    smallBuild(world);
+    game.shards = 4;
+    for (const index of [6, 7, 8, 9]) quietlyTake(game, index);
+    game.timeLeft = 401;
+    titlePose(game);
+    game.afterStage();
+    return;
+  }
+
+  if (name === 'play') {
+    game.state = 'play';
+    const ground = top(world, 32, 63);
+    game.player.teleport(32.5, ground + 1, 63.5, 0.35, 0.05);
+    growTree(world, 24, 52, 1101, 7);
+    stageSprout(game, 28, 56, 0.72);
+    stageSprout(game, 30, 58, 0.6);
+    smallBuild(world);
+    game.shards = 3;
+    for (const index of [6, 7, 8]) quietlyTake(game, index);
+    game.seeds = 3;
+    game.timeLeft = 372;
+    game.inventory[STONE] = 14;
+    game.inventory[WOOD] = 4;
+    game.view.follow(game.player);
+    game.target = game.computeTarget();
+    game.toast('A bloomtree is budding. Give it time, then climb.', 99);
+    game.afterStage();
+    return;
+  }
+
+  if (name === 'grow') {
+    game.state = 'play';
+    const ground = top(world, 28, 54);
+    const tree = growTree(world, 28, 54, 2101, 8);
+    growTree(world, 23, 60, 2203, 6);
+    stageSprout(game, 30, 57, 0.8);
+    stageSprout(game, 26, 58, 0.4);
+    game.player.teleport(31.5, (top(world, 31, 65) >= 0 ? top(world, 31, 65) : ground) + 1, 65.5, 0.22, -0.03);
+    game.shards = 2;
+    for (const index of [6, 7]) quietlyTake(game, index);
+    game.seeds = 2;
+    game.timeLeft = 390;
+    game.view.poseCamera([36.5, 31.5, 68], [28, 30, 56]);
+    if (tree) {
+      const points = tree.placed.slice(0, 18).map(([x, y, z]) => [x + 0.5, y + 0.5, z + 0.5]);
+      game.view.burst(points, 'leaves', '#7fdc8f', 2);
+      game.view.burst(points, 'sparkle', '#c8fbff', 1);
+    }
+    game.toast('Bloomwood grows on its own. Hold Space beside it to climb.', 99);
+    game.afterStage();
+    return;
+  }
+
+  // win: every sunshard gathered, the run over, the whole sky in view.
+  game.state = 'play';
+  growTree(world, 24, 52, 3101, 8);
+  growTree(world, 34, 48, 3203, 7);
+  growTree(world, 21, 60, 3307, 6);
+  growTree(world, 47, 42, 3401, 6);
+  growTree(world, 36, 31, 3501, 5);
+  smallBuild(world);
+  game.shards = 0;
+  for (let index = 0; index < world.crystals.length; index += 1) quietlyTake(game, index);
+  game.lives = 3;
+  game.timeLeft = 168;
+  game.seeds = 5;
+  const ground = top(world, 31, 62);
+  game.player.teleport(31.5, ground + 1, 62.5, -1.02, -0.02);
+  widePose(game);
+  game.finish(true, 'shards');
+  widePose(game);
+  game.afterStage();
+}
