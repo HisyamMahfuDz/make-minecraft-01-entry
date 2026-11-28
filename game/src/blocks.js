@@ -1,165 +1,251 @@
-// The eight living blocks of Skybloom and the little painted atlas that gives them their faces.
-// Nothing here touches the world: it says what a block is and how it looks.
+// Block catalogue and the procedural pixel atlas. Eight original block types,
+// each with its own painted 16x16 tiles: no external images, no Minecraft assets.
+
+const TILE = 16;
+const COLS = 8;
+const ROWS = 4;
+const WIDTH = TILE * COLS;
+const HEIGHT = TILE * ROWS;
+
+export const ATLAS = { tile: TILE, cols: COLS, rows: ROWS, width: WIDTH, height: HEIGHT };
 
 export const AIR = 0;
 export const GRASS = 1;
-export const DIRT = 2;
+export const SOIL = 2;
 export const STONE = 3;
-export const SAND = 4;
-export const WOOD = 5;
-export const LEAVES = 6;
-export const BLOOM = 7;
-export const CRYSTAL = 8;
+export const WOOD = 4;
+export const LEAF = 5;
+export const BLOOM = 6;
+export const CRYSTAL = 7;
+export const SAND = 8;
 
-/** Atlas columns: sixteen 16-pixel tiles in a row. */
-export const TILE = 16;
-export const ATLAS_COLUMNS = 16;
-
-export const TILES = {
-  grassTop: 0,
-  grassSide: 1,
-  dirt: 2,
-  stone: 3,
-  sand: 4,
-  woodSide: 5,
-  woodTop: 6,
-  leaves: 7,
-  bloom: 8,
-  crystal: 9,
-};
-
-/**
- * Every block kind: its name, its colour, whether it stops the player, and which atlas tile each face
- * uses. Bloom and crystal glow: they are drawn brighter than the light falling on them.
- */
+// Order matters: BLOCKS is indexed by block id.
 export const BLOCKS = [
-  { id: AIR, name: 'Air', solid: false, color: '#000000', tiles: null },
-  { id: GRASS, name: 'Grass', solid: true, color: '#6fcf5f', glow: false, tiles: { up: TILES.grassTop, side: TILES.grassSide, down: TILES.dirt } },
-  { id: DIRT, name: 'Soil', solid: true, color: '#8b5b39', glow: false, tiles: { up: TILES.dirt, side: TILES.dirt, down: TILES.dirt } },
-  { id: STONE, name: 'Stone', solid: true, color: '#8e97a8', glow: false, tiles: { up: TILES.stone, side: TILES.stone, down: TILES.stone } },
-  { id: SAND, name: 'Sand', solid: true, color: '#e7d49a', glow: false, tiles: { up: TILES.sand, side: TILES.sand, down: TILES.sand } },
-  { id: WOOD, name: 'Bloomwood', solid: true, color: '#82583a', glow: false, tiles: { up: TILES.woodTop, side: TILES.woodSide, down: TILES.woodTop } },
-  { id: LEAVES, name: 'Leaves', solid: true, color: '#3fa65c', glow: false, tiles: { up: TILES.leaves, side: TILES.leaves, down: TILES.leaves } },
-  { id: BLOOM, name: 'Bloom', solid: true, color: '#ff7fd2', glow: true, tiles: { up: TILES.bloom, side: TILES.bloom, down: TILES.bloom } },
-  { id: CRYSTAL, name: 'Sunshard', solid: true, color: '#8ff2ff', glow: true, tiles: { up: TILES.crystal, side: TILES.crystal, down: TILES.crystal } },
+  { id: AIR, key: 'air', name: 'Air', solid: false },
+  { id: GRASS, key: 'grass', name: 'Grass', solid: true, tiles: [0, 1, 2], climbs: false },
+  { id: SOIL, key: 'soil', name: 'Soil', solid: true, tiles: [2, 2, 2] },
+  { id: STONE, key: 'stone', name: 'Stone', solid: true, tiles: [3, 3, 3] },
+  { id: WOOD, key: 'wood', name: 'Living Wood', solid: true, tiles: [5, 4, 5], climbs: true },
+  { id: LEAF, key: 'leaf', name: 'Leaf', solid: true, tiles: [6, 6, 6], climbs: true },
+  { id: BLOOM, key: 'bloom', name: 'Bloom', solid: true, tiles: [7, 7, 7], climbs: true, glow: true },
+  { id: CRYSTAL, key: 'crystal', name: 'Sunshard', solid: true, tiles: [9, 9, 9], hidden: true },
+  { id: SAND, key: 'sand', name: 'Sand', solid: true, tiles: [8, 8, 8] },
 ];
 
-/** The nine blocks that fill the sky (air is the tenth entry above and is never placed by hand). */
-export const SOLID_BLOCKS = BLOCKS.slice(1);
+export const BLOCK_BY_KEY = Object.fromEntries(BLOCKS.map((b) => [b.key, b.id]));
 
-/** The six blocks in the pouch, in hotbar order. */
-export const HOTBAR = [GRASS, DIRT, STONE, SAND, WOOD, LEAVES];
-
-/** The atlas tile a block shows on the given face ('up', 'down', 'side'). */
-export function tileFor(block, face) {
-  const tiles = BLOCKS[block].tiles;
-  if (tiles === null) return 0;
-  if (face === 'up') return tiles.up;
-  if (face === 'down') return tiles.down;
-  return tiles.side;
+export function isSolid(id) {
+  const b = BLOCKS[id];
+  return !!(b && b.solid);
 }
 
-/** Deterministic value noise for painting, in [0, 1). */
-function paintNoise(x, y, salt) {
-  let h = Math.imul(x + salt * 17, 374761393) ^ Math.imul(y - salt * 7, 668265263);
-  h = Math.imul(h ^ (h >>> 13), 1274126177);
-  return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
+export function climbs(id) {
+  const b = BLOCKS[id];
+  return !!(b && b.climbs);
 }
 
-/** Fill a 16-pixel tile, then drop a seeded scatter of lighter and darker pixels over it. */
-function speckle(ctx, col, base, light, dark, salt, count = 46) {
-  const ox = col * TILE;
-  ctx.fillStyle = base;
-  ctx.fillRect(ox, 0, TILE, TILE);
-  for (let i = 0; i < count; i += 1) {
-    const x = Math.floor(paintNoise(i, 1, salt) * TILE);
-    const y = Math.floor(paintNoise(i, 2, salt) * TILE);
-    ctx.fillStyle = paintNoise(i, 3, salt) > 0.45 ? light : dark;
-    ctx.fillRect(ox + x, y, 1, 1);
+export function blockName(id) {
+  return BLOCKS[id] ? BLOCKS[id].name : 'Air';
+}
+
+// Facets of the atlas. A handful of painterly helpers keep tiles readable at a
+// distance: speckles for rock and soil, stripes for wood, petals for bloom.
+function speckle(ctx, x, y, rng, colors, count) {
+  for (let i = 0; i < count; i++) {
+    ctx.fillStyle = colors[Math.floor(rng() * colors.length)];
+    const px = x + Math.floor(rng() * TILE);
+    const py = y + Math.floor(rng() * TILE);
+    const w = rng() < 0.35 ? 2 : 1;
+    const h = rng() < 0.35 ? 2 : 1;
+    ctx.fillRect(px, py, w, h);
   }
 }
 
-/** Paint one 16 by 16 tile of the atlas. */
-function paintTile(ctx, col) {
-  const ox = col * TILE;
-  const line = (x1, y1, x2, y2, color) => {
-    ctx.strokeStyle = color;
-    ctx.lineWidth = 1;
-    ctx.beginPath();
-    ctx.moveTo(ox + x1 + 0.5, y1 + 0.5);
-    ctx.lineTo(ox + x2 + 0.5, y2 + 0.5);
-    ctx.stroke();
+function paintTile(ctx, index, painter, seed) {
+  const col = index % COLS;
+  const row = Math.floor(index / COLS);
+  const x = col * TILE;
+  const y = row * TILE;
+  let s = seed;
+  const rng = () => {
+    s = (Math.imul(s, 1664525) + 1013904223) >>> 0;
+    return s / 4294967296;
   };
-
-  if (col === TILES.grassTop) {
-    speckle(ctx, col, '#6fcf5f', '#8bea77', '#4ea344', 101);
-  } else if (col === TILES.grassSide) {
-    speckle(ctx, col, '#8b5b39', '#a06a43', '#6e4529', 102, 30);
-    ctx.fillStyle = '#6fcf5f';
-    ctx.fillRect(ox, 0, TILE, 4);
-    ctx.fillStyle = '#58b34c';
-    ctx.fillRect(ox, 4, TILE, 1);
-    for (let x = 0; x < TILE; x += 1) {
-      if (paintNoise(x, 4, 103) > 0.55) ctx.fillRect(ox + x, 5, 1, 2);
-    }
-  } else if (col === TILES.dirt) {
-    speckle(ctx, col, '#8b5b39', '#a46c45', '#6b4127', 104);
-  } else if (col === TILES.stone) {
-    speckle(ctx, col, '#8e97a8', '#a6aebd', '#747d8d', 105, 58);
-    line(2, 11, 7, 8, '#6d7686');
-    line(7, 8, 12, 10, '#6d7686');
-    line(10, 3, 13, 6, '#aab2c0');
-  } else if (col === TILES.sand) {
-    speckle(ctx, col, '#e7d49a', '#f4e6b7', '#cdb97e', 106, 38);
-  } else if (col === TILES.woodSide) {
-    ctx.fillStyle = '#82583a';
-    ctx.fillRect(ox, 0, TILE, TILE);
-    ctx.fillStyle = '#744d31';
-    for (let x = 2; x < TILE; x += 4) ctx.fillRect(ox + x, 0, 1, TILE);
-    ctx.fillStyle = '#95694a';
-    for (const [x, y, h] of [[4, 3, 5], [9, 8, 6], [13, 1, 4], [6, 11, 4], [11, 2, 3]]) ctx.fillRect(ox + x, y, 1, h);
-  } else if (col === TILES.woodTop) {
-    ctx.fillStyle = '#a3743f';
-    ctx.fillRect(ox, 0, TILE, TILE);
-    ctx.strokeStyle = '#7d5730';
-    for (let r = 2; r <= 6; r += 2) {
-      ctx.beginPath();
-      ctx.arc(ox + 8, 8, r, 0, Math.PI * 2);
-      ctx.stroke();
-    }
-    ctx.fillStyle = '#6f4c2a';
-    ctx.fillRect(ox + 7, 7, 2, 2);
-  } else if (col === TILES.leaves) {
-    speckle(ctx, col, '#3fa65c', '#64c87d', '#267a41', 107, 70);
-    ctx.fillStyle = '#1f6d38';
-    for (const [x, y] of [[3, 4], [11, 3], [7, 9], [13, 12], [2, 12]]) ctx.fillRect(ox + x, y, 2, 2);
-  } else if (col === TILES.bloom) {
-    speckle(ctx, col, '#ff7fd2', '#ffb7e7', '#e253ac', 108, 30);
-    ctx.fillStyle = '#ffe3f5';
-    ctx.fillRect(ox + 6, 6, 4, 4);
-    ctx.fillRect(ox + 7, 5, 2, 6);
-    ctx.fillRect(ox + 5, 7, 6, 2);
-    ctx.fillStyle = '#fff6b0';
-    ctx.fillRect(ox + 7, 7, 2, 2);
-  } else if (col === TILES.crystal) {
-    speckle(ctx, col, '#8ff2ff', '#d8fcff', '#4bc9e8', 109, 22);
-    ctx.fillStyle = '#ffffff';
-    ctx.fillRect(ox + 4, 3, 1, 10);
-    ctx.fillRect(ox + 11, 5, 1, 7);
-    ctx.fillRect(ox + 7, 1, 2, 3);
-    ctx.fillStyle = '#bff8ff';
-    ctx.fillRect(ox + 2, 9, 2, 5);
-    ctx.fillRect(ox + 12, 2, 2, 3);
-  }
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(x, y, TILE, TILE);
+  ctx.clip();
+  painter(ctx, x, y, rng);
+  ctx.restore();
 }
 
-/** Paint the whole atlas: sixteen tiles in a row, on a canvas the renderer turns into a texture. */
-export function buildAtlasCanvas() {
-  const canvas = document.createElement('canvas');
-  canvas.width = ATLAS_COLUMNS * TILE;
-  canvas.height = TILE;
+export function paintAtlas(canvas) {
+  canvas.width = WIDTH;
+  canvas.height = HEIGHT;
   const ctx = canvas.getContext('2d');
   ctx.imageSmoothingEnabled = false;
-  for (let col = 0; col < ATLAS_COLUMNS; col += 1) paintTile(ctx, col);
+  ctx.clearRect(0, 0, WIDTH, HEIGHT);
+
+  // 0 — grass top: sun-bleached green with darker clumps.
+  paintTile(ctx, 0, (c, x, y, rng) => {
+    c.fillStyle = '#6dbb4d';
+    c.fillRect(x, y, TILE, TILE);
+    speckle(c, x, y, rng, ['#5aa63e', '#7fce5c', '#4f9638', '#8ad86a'], 46);
+    c.fillStyle = '#8ddf6f';
+    c.fillRect(x + 2, y + 3, 2, 1);
+    c.fillRect(x + 10, y + 9, 3, 1);
+  }, 101);
+
+  // 1 — grass side: soil with a ragged green cap.
+  paintTile(ctx, 1, (c, x, y, rng) => {
+    c.fillStyle = '#8a5a35';
+    c.fillRect(x, y, TILE, TILE);
+    speckle(c, x, y, rng, ['#744a2a', '#9c6a3f', '#663f22'], 40);
+    c.fillStyle = '#6dbb4d';
+    c.fillRect(x, y, TILE, 4);
+    for (let i = 0; i < TILE; i += 2) {
+      const dip = rng() < 0.5 ? 2 : 0;
+      c.fillRect(x + i, y + 4, 2, 1 + dip);
+    }
+    c.fillStyle = '#8ddf6f';
+    c.fillRect(x + 3, y + 1, 2, 1);
+    c.fillRect(x + 11, y + 2, 2, 1);
+  }, 202);
+
+  // 2 — soil.
+  paintTile(ctx, 2, (c, x, y, rng) => {
+    c.fillStyle = '#8a5a35';
+    c.fillRect(x, y, TILE, TILE);
+    speckle(c, x, y, rng, ['#744a2a', '#9c6a3f', '#663f22', '#a87548'], 56);
+    c.fillStyle = '#5d3a20';
+    c.fillRect(x + 4, y + 12, 3, 1);
+    c.fillRect(x + 11, y + 5, 2, 1);
+  }, 303);
+
+  // 3 — stone.
+  paintTile(ctx, 3, (c, x, y, rng) => {
+    c.fillStyle = '#8d939c';
+    c.fillRect(x, y, TILE, TILE);
+    speckle(c, x, y, rng, ['#767d87', '#a5abb4', '#69707a', '#b6bcc4'], 52);
+    c.strokeStyle = '#666c76';
+    c.lineWidth = 1;
+    c.beginPath();
+    c.moveTo(x + 2, y + 11);
+    c.lineTo(x + 7, y + 9);
+    c.lineTo(x + 9, y + 4);
+    c.stroke();
+  }, 404);
+
+  // 4 — wood side: bark stripes.
+  paintTile(ctx, 4, (c, x, y, rng) => {
+    c.fillStyle = '#8a6038';
+    c.fillRect(x, y, TILE, TILE);
+    for (let i = 0; i < TILE; i += 3) {
+      c.fillStyle = rng() < 0.5 ? '#754d2b' : '#a17244';
+      c.fillRect(x + i, y, 1 + Math.floor(rng() * 2), TILE);
+    }
+    speckle(c, x, y, rng, ['#5f3d22', '#b38253'], 18);
+  }, 505);
+
+  // 5 — wood top: rings.
+  paintTile(ctx, 5, (c, x, y, rng) => {
+    c.fillStyle = '#a97845';
+    c.fillRect(x, y, TILE, TILE);
+    c.strokeStyle = '#7c5330';
+    c.lineWidth = 1;
+    for (let r = 2; r < 8; r += 2) {
+      c.beginPath();
+      c.ellipse(x + 8, y + 8, r + 0.5, r * 0.8 + 0.5, 0, 0, Math.PI * 2);
+      c.stroke();
+    }
+    c.fillStyle = '#c79a63';
+    c.fillRect(x + 7, y + 7, 2, 2);
+    speckle(c, x, y, rng, ['#8a6038'], 8);
+  }, 606);
+
+  // 6 — leaf: clumped, slightly translucent-looking foliage.
+  paintTile(ctx, 6, (c, x, y, rng) => {
+    c.fillStyle = '#3f8f3b';
+    c.fillRect(x, y, TILE, TILE);
+    for (let i = 0; i < 34; i++) {
+      c.fillStyle = ['#2f7530', '#58a84f', '#246628', '#6cbe5e'][Math.floor(rng() * 4)];
+      const px = x + Math.floor(rng() * TILE);
+      const py = y + Math.floor(rng() * TILE);
+      c.fillRect(px, py, 2, 2);
+    }
+    c.fillStyle = '#7ed06c';
+    c.fillRect(x + 4, y + 4, 1, 2);
+    c.fillRect(x + 11, y + 10, 1, 2);
+  }, 707);
+
+  // 7 — bloom: a bright flower-face on deep green, the signature "living" tile.
+  paintTile(ctx, 7, (c, x, y, rng) => {
+    c.fillStyle = '#2d6b34';
+    c.fillRect(x, y, TILE, TILE);
+    const petal = ['#e2538f', '#f07ab0', '#c93d79', '#ff9cc8'];
+    for (let i = 0; i < 5; i++) {
+      const angle = (i / 5) * Math.PI * 2;
+      const px = x + 8 + Math.cos(angle) * 4.2;
+      const py = y + 8 + Math.sin(angle) * 4.2;
+      c.fillStyle = petal[i % petal.length];
+      c.fillRect(Math.round(px) - 2, Math.round(py) - 2, 5, 5);
+    }
+    c.fillStyle = '#ffd166';
+    c.fillRect(x + 6, y + 6, 4, 4);
+    c.fillStyle = '#fff1b8';
+    c.fillRect(x + 7, y + 7, 2, 2);
+    speckle(c, x, y, rng, ['#3d8442', '#245a29'], 12);
+  }, 808);
+
+  // 8 — sand.
+  paintTile(ctx, 8, (c, x, y, rng) => {
+    c.fillStyle = '#e3d29c';
+    c.fillRect(x, y, TILE, TILE);
+    speckle(c, x, y, rng, ['#cbb87f', '#f0e2b4', '#b9a56d'], 44);
+    c.fillStyle = '#f7ecc9';
+    c.fillRect(x + 6, y + 4, 2, 1);
+  }, 909);
+
+  // 9 — crystal (the atlas tile behind a sunshard; the gem itself is 3D).
+  paintTile(ctx, 9, (c, x, y) => {
+    c.fillStyle = '#7fe6ff';
+    c.fillRect(x, y, TILE, TILE);
+    c.fillStyle = '#d6fbff';
+    c.beginPath();
+    c.moveTo(x + 8, y + 1);
+    c.lineTo(x + 14, y + 8);
+    c.lineTo(x + 8, y + 15);
+    c.lineTo(x + 2, y + 8);
+    c.closePath();
+    c.fill();
+    c.fillStyle = '#3ec3e8';
+    c.beginPath();
+    c.moveTo(x + 8, y + 1);
+    c.lineTo(x + 8, y + 15);
+    c.lineTo(x + 2, y + 8);
+    c.closePath();
+    c.fill();
+  }, 111);
+
+  return ctx;
+}
+
+export function makeAtlasCanvas() {
+  const canvas = document.createElement('canvas');
+  paintAtlas(canvas);
   return canvas;
+}
+
+const INSET = 0.6 / WIDTH;
+const INSET_Y = 0.6 / HEIGHT;
+
+// UVs for one tile, with a hair of inset to stop atlas bleeding at distance.
+export function tileUV(index) {
+  const col = index % COLS;
+  const row = Math.floor(index / COLS);
+  const u0 = (col * TILE) / WIDTH + INSET;
+  const u1 = ((col + 1) * TILE) / WIDTH - INSET;
+  const v1 = 1 - (row * TILE) / HEIGHT - INSET_Y;
+  const v0 = 1 - ((row + 1) * TILE) / HEIGHT + INSET_Y;
+  return { u0, v0, u1, v1 };
 }

@@ -1,8 +1,16 @@
-// Deterministic randomness for Skybloom: one seed in, the same sky every time. A small counter-based
-// generator for ordered draws, and a smooth value noise for island shapes.
+// Deterministic randomness: a small seeded generator plus smooth value noise, so
+// every island and every planted tree looks the same for a given seed.
 
-/** A 32-bit generator from a seed (mulberry32). Each call returns a float in [0, 1). */
-export function makeRng(seed) {
+export function hashString(text) {
+  let h = 2166136261 >>> 0;
+  for (let i = 0; i < text.length; i++) {
+    h ^= text.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return h >>> 0;
+}
+
+export function mulberry32(seed) {
   let a = seed >>> 0;
   return function next() {
     a = (a + 0x6d2b79f5) >>> 0;
@@ -13,39 +21,45 @@ export function makeRng(seed) {
   };
 }
 
-/** A stable integer hash of a cell and a salt, so terrain noise needs no stored table. */
-export function hash2(x, z, salt) {
-  let h = Math.imul(x | 0, 374761393) + Math.imul(z | 0, 668265263) + Math.imul(salt | 0, 2147483647);
-  h = Math.imul(h ^ (h >>> 13), 1274126177);
-  return (h ^ (h >>> 16)) >>> 0;
+export function makeRng(...parts) {
+  return mulberry32(hashString(parts.join(':')));
 }
 
-/** A stable float in [0, 1) for a cell and a salt. */
-export function hashUnit(x, z, salt) {
-  return hash2(x, z, salt) / 4294967296;
-}
-
-/** A smooth 2D value noise in [0, 1): four cell corners, smoothstep between them. */
-export function valueNoise2(x, z, salt) {
-  const x0 = Math.floor(x);
-  const z0 = Math.floor(z);
-  const fx = x - x0;
-  const fz = z - z0;
-  const sx = fx * fx * (3 - 2 * fx);
-  const sz = fz * fz * (3 - 2 * fz);
-  const a = hashUnit(x0, z0, salt);
-  const b = hashUnit(x0 + 1, z0, salt);
-  const c = hashUnit(x0, z0 + 1, salt);
-  const d = hashUnit(x0 + 1, z0 + 1, salt);
-  return (a + (b - a) * sx) * (1 - sz) + (c + (d - c) * sx) * sz;
-}
-
-/** A whole number in [min, max] from an rng. */
 export function randInt(rng, min, max) {
   return min + Math.floor(rng() * (max - min + 1));
 }
 
-/** One of a list, from an rng. */
 export function pick(rng, list) {
-  return list[Math.floor(rng() * list.length)];
+  return list[Math.floor(rng() * list.length) % list.length];
+}
+
+// Hash a block coordinate to 0..1. Used for per-block colour variation so the
+// world does not look like flat plastic.
+export function hash3(x, y, z) {
+  let h = Math.imul(x | 0, 374761393) ^ Math.imul(y | 0, 668265263) ^ Math.imul(z | 0, 2246822519);
+  h = Math.imul(h ^ (h >>> 13), 1274126177);
+  return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
+}
+
+function smooth(t) {
+  return t * t * (3 - 2 * t);
+}
+
+// Cheap 2D value noise. Two octaves are enough for island silhouettes.
+export function noise2(x, z, seed = 0) {
+  const xi = Math.floor(x);
+  const zi = Math.floor(z);
+  const xf = smooth(x - xi);
+  const zf = smooth(z - zi);
+  const a = hash3(xi, seed, zi);
+  const b = hash3(xi + 1, seed, zi);
+  const c = hash3(xi, seed, zi + 1);
+  const d = hash3(xi + 1, seed, zi + 1);
+  const top = a + (b - a) * xf;
+  const bottom = c + (d - c) * xf;
+  return top + (bottom - top) * zf;
+}
+
+export function fbm2(x, z, seed = 0) {
+  return noise2(x, z, seed) * 0.65 + noise2(x * 2.13, z * 2.13, seed + 91) * 0.35;
 }

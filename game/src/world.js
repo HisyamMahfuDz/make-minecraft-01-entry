@@ -1,229 +1,294 @@
-// The sky itself: a voxel grid holding three floating islands, two islets and twelve sunshards.
-// Generation is seeded, so the same seed always gives the same sky; edits only mark their chunk dirty.
+// The voxel world: three seeded sky islands (plus islets), ancient climbable
+// trees, sunshard pillars and a 16^3 chunk store with a DDA block raycast.
 
-import { AIR, CRYSTAL, DIRT, GRASS, SAND, STONE, BLOCKS } from './blocks.js';
-import { CHUNK, ISLANDS, SHARDS, SPAWN, WORLD } from './config.js';
-import { buildBloomtree } from './growth.js';
-import { hashUnit, valueNoise2 } from './random.js';
+import { BLOCKS, AIR, GRASS, SOIL, STONE, WOOD, LEAF, BLOOM, CRYSTAL, SAND, isSolid } from './blocks.js';
+import { ISLANDS, ISLETS, ANCIENT_TREES, SUNSHARDS, GAME } from './config.js';
+import { makeRng, randInt, fbm2, noise2 } from './random.js';
 
-/** Old bloomtrees already rooted on the islands, kept clear of the sunshard spires. */
-const ANCIENT_TREES = [
-  { x: 20, z: 52, seed: 411, height: 6 },
-  { x: 56, z: 37, seed: 421, height: 7 },
-  { x: 31, z: 34, seed: 431, height: 6 },
-  { x: 40, z: 30, seed: 432, height: 5 },
-];
+const CHUNK = 16;
+const MAX_Y = 96;
 
 export class World {
-  constructor(seed = 7) {
-    this.sx = WORLD.sx;
-    this.sy = WORLD.sy;
-    this.sz = WORLD.sz;
-    this.blocks = new Uint8Array(this.sx * this.sy * this.sz);
-    this.crystals = [];
+  constructor(seed = 1) {
+    this.seed = seed >>> 0;
+    this.chunks = new Map();
     this.dirty = new Set();
-    this.spawn = { x: SPAWN.x, y: 30, z: SPAWN.z };
-    this.generate(seed);
+    this.shards = SUNSHARDS.map((s, i) => ({ ...s, index: i, key: `${s.x},${s.y},${s.z}` }));
+    this.generate();
   }
 
-  /** The flat index of a cell. */
-  index(x, y, z) {
-    return x + this.sx * (z + this.sz * y);
+  static get CHUNK() {
+    return CHUNK;
   }
 
-  inside(x, y, z) {
-    return x >= 0 && y >= 0 && z >= 0 && x < this.sx && y < this.sy && z < this.sz;
+  chunkKey(cx, cy, cz) {
+    return `${cx},${cy},${cz}`;
   }
 
-  get(x, y, z) {
-    if (!this.inside(x, y, z)) return AIR;
-    return this.blocks[this.index(x, y, z)];
+  ensureChunk(cx, cy, cz) {
+    const key = this.chunkKey(cx, cy, cz);
+    let chunk = this.chunks.get(key);
+    if (!chunk) {
+      chunk = { cx, cy, cz, key, data: new Uint8Array(CHUNK * CHUNK * CHUNK) };
+      this.chunks.set(key, chunk);
+    }
+    return chunk;
   }
 
-  set(x, y, z, block) {
-    if (!this.inside(x, y, z)) return false;
-    const i = this.index(x, y, z);
-    if (this.blocks[i] === block) return false;
-    this.blocks[i] = block;
-    this.markDirty(x, y, z);
-    return true;
-  }
-
-  /** Whether a cell stops the player and hides the faces around it. */
-  solid(x, y, z) {
-    return BLOCKS[this.get(x, y, z)].solid;
-  }
-
-  markDirty(x, y, z) {
+  getBlock(x, y, z) {
+    if (y < 0 || y >= MAX_Y) return AIR;
     const cx = Math.floor(x / CHUNK);
     const cy = Math.floor(y / CHUNK);
     const cz = Math.floor(z / CHUNK);
-    this.dirty.add(`${cx},${cy},${cz}`);
-    // A face on a chunk border is meshed by the chunk on the other side too.
-    const near = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]];
-    for (const [ox, oy, oz] of near) {
-      const nx = x + ox;
-      const ny = y + oy;
-      const nz = z + oz;
-      if (!this.inside(nx, ny, nz)) continue;
-      this.dirty.add(`${Math.floor(nx / CHUNK)},${Math.floor(ny / CHUNK)},${Math.floor(nz / CHUNK)}`);
-    }
+    const chunk = this.chunks.get(this.chunkKey(cx, cy, cz));
+    if (!chunk) return AIR;
+    const lx = x - cx * CHUNK;
+    const ly = y - cy * CHUNK;
+    const lz = z - cz * CHUNK;
+    return chunk.data[(lx * CHUNK + lz) * CHUNK + ly];
   }
 
-  markEverythingDirty() {
-    this.dirty.clear();
-    for (let cy = 0; cy < this.sy / CHUNK; cy += 1) {
-      for (let cz = 0; cz < this.sz / CHUNK; cz += 1) {
-        for (let cx = 0; cx < this.sx / CHUNK; cx += 1) this.dirty.add(`${cx},${cy},${cz}`);
-      }
-    }
+  setBlock(x, y, z, id) {
+    if (y < 0 || y >= MAX_Y) return false;
+    const cx = Math.floor(x / CHUNK);
+    const cy = Math.floor(y / CHUNK);
+    const cz = Math.floor(z / CHUNK);
+    const chunk = this.ensureChunk(cx, cy, cz);
+    const lx = x - cx * CHUNK;
+    const ly = y - cy * CHUNK;
+    const lz = z - cz * CHUNK;
+    const index = (lx * CHUNK + lz) * CHUNK + ly;
+    if (chunk.data[index] === id) return false;
+    chunk.data[index] = id;
+    this.dirty.add(chunk.key);
+    // Neighbouring chunks need a remesh when a block on their border changes.
+    if (lx === 0) this.dirty.add(this.chunkKey(cx - 1, cy, cz));
+    if (lx === CHUNK - 1) this.dirty.add(this.chunkKey(cx + 1, cy, cz));
+    if (ly === 0) this.dirty.add(this.chunkKey(cx, cy - 1, cz));
+    if (ly === CHUNK - 1) this.dirty.add(this.chunkKey(cx, cy + 1, cz));
+    if (lz === 0) this.dirty.add(this.chunkKey(cx, cy, cz - 1));
+    if (lz === CHUNK - 1) this.dirty.add(this.chunkKey(cx, cy, cz + 1));
+    return true;
   }
 
-  /** A fresh seeded sky: islands first, then a stone pillar under each sunshard. */
-  generate(seed = 7) {
-    this.seed = seed;
-    this.blocks.fill(AIR);
-    this.crystals = [];
-    this.dirty.clear();
-
-    for (const island of ISLANDS) this.buildIsland(island, seed);
-
-    for (const tree of ANCIENT_TREES) {
-      const ground = this.surfaceY(tree.x, tree.z);
-      if (ground < 0) continue;
-      buildBloomtree(this, tree.x, ground, tree.z, (seed * 7919 + tree.seed) >>> 0, { height: tree.height, radius: 2 });
-    }
-
-    for (const spec of SHARDS) {
-      const island = ISLANDS.find((i) => i.id === spec.island);
-      if (!island) continue;
-      const top = this.surfaceY(spec.x, spec.z);
-      if (top < 0) continue;
-      if (spec.lift > 1) {
-        for (let y = top + 1; y < top + spec.lift; y += 1) this.set(spec.x, y, spec.z, STONE);
-      }
-      const y = top + spec.lift;
-      if (this.set(spec.x, y, spec.z, CRYSTAL)) {
-        this.crystals.push({ x: spec.x, y, z: spec.z, taken: false });
-      }
-    }
-
-    const ground = this.surfaceY(Math.floor(SPAWN.x), Math.floor(SPAWN.z));
-    this.spawn = { x: SPAWN.x, y: ground + 1, z: SPAWN.z };
-    this.markEverythingDirty();
+  isSolidAt(x, y, z) {
+    return isSolid(this.getBlock(Math.floor(x), Math.floor(y), Math.floor(z)));
   }
 
-  /** One island: a rounded disc whose top domes up and whose underside tapers to hanging stone. */
-  buildIsland(island, seed) {
-    const { x: cx, y: base, z: cz, rx, rz, salt, islet } = island;
-    const x0 = Math.floor(cx - rx - 3);
-    const x1 = Math.ceil(cx + rx + 3);
-    const z0 = Math.floor(cz - rz - 3);
-    const z1 = Math.ceil(cz + rz + 3);
-    const dome = islet ? 1.2 : 2.4;
+  surfaceY(x, z, startY = MAX_Y - 1) {
+    for (let y = startY; y >= 0; y--) {
+      if (this.getBlock(x, y, z) !== AIR) return y;
+    }
+    return null;
+  }
 
-    for (let x = Math.max(0, x0); x <= Math.min(this.sx - 1, x1); x += 1) {
-      for (let z = Math.max(0, z0); z <= Math.min(this.sz - 1, z1); z += 1) {
-        const nx = (x + 0.5 - cx) / rx;
-        const nz = (z + 0.5 - cz) / rz;
-        const wobble = (valueNoise2(x * 0.19, z * 0.19, seed + salt) - 0.5) * 0.24;
-        const d = Math.sqrt(nx * nx + nz * nz) + wobble;
-        if (d > 1) continue;
+  // --- generation -----------------------------------------------------------
 
-        const bulge = Math.cos(Math.min(1, d) * Math.PI * 0.5);
-        const topNoise = (valueNoise2(x * 0.4, z * 0.4, seed + salt + 9) - 0.5) * 1.3;
-        const top = base + Math.round(bulge * dome + topNoise);
-        const depth = 2 + Math.round(bulge * (islet ? 2.5 : 4.8) + (valueNoise2(x * 0.3, z * 0.3, seed + salt + 3) - 0.5) * 1.4);
+  generate() {
+    for (const island of ISLANDS) this.buildIsland(island, false);
+    for (const islet of ISLETS) this.buildIsland(islet, true);
+    for (const tree of ANCIENT_TREES) this.buildAncientTree(tree);
+    for (const shard of this.shards) this.buildShardPerch(shard);
+  }
 
-        for (let y = top - depth; y <= top; y += 1) {
-          if (y < 0 || y >= this.sy) continue;
-          let block = STONE;
-          if (y === top) {
-            const rim = d > 0.82 && hashUnit(x, z, seed + salt + 5) > 0.35;
-            block = rim ? SAND : GRASS;
-          } else if (y >= top - 2) {
-            block = DIRT;
-          } else if (y === top - 3 && hashUnit(x, z, seed + salt + 7) > 0.55) {
-            block = DIRT;
+  buildIsland(island, small) {
+    const { x: cxp, z: czp, top, rx, rz, depth } = island;
+    const rng = makeRng(this.seed, 'island', island.id);
+    const wobbleSeed = island.seed + (this.seed % 97);
+
+    for (let layer = 0; layer < depth; layer++) {
+      const t = layer / depth;
+      // Broad shoulders, a narrow keel: sqrt keeps the rim full for longer.
+      const shrink = Math.sqrt(Math.max(0, 1 - Math.pow(t, 1.45)));
+      const y = top - layer;
+      if (shrink <= 0.02) continue;
+      const ex = rx * shrink;
+      const ez = rz * shrink;
+      for (let dx = -Math.ceil(ex) - 1; dx <= Math.ceil(ex) + 1; dx++) {
+        for (let dz = -Math.ceil(ez) - 1; dz <= Math.ceil(ez) + 1; dz++) {
+          const nx = dx / ex;
+          const nz = dz / ez;
+          const dist = nx * nx + nz * nz;
+          const ragged = 1 + (fbm2((cxp + dx) * 0.16, (czp + dz) * 0.16, wobbleSeed) - 0.5) * 0.3;
+          if (dist > ragged) continue;
+          const x = cxp + dx;
+          const z = czp + dz;
+          let id = STONE;
+          if (layer === 0) {
+            id = GRASS;
+            const sandPatch = fbm2(x * 0.12, z * 0.12, wobbleSeed + 13);
+            if (island.id === 'east' || sandPatch > 0.68) id = SAND;
+          } else if (layer < (small ? 1 : 3)) {
+            id = SOIL;
           }
-          this.set(x, y, z, block);
-        }
-
-        // A few stony roots stretch down under the thicker middle of every island.
-        if (d < 0.78 && hashUnit(x, z, seed + salt + 11) > 0.9) {
-          const root = 1 + Math.floor(hashUnit(x, z, seed + salt + 13) * (islet ? 2 : 5));
-          for (let k = 1; k <= root; k += 1) {
-            const y = top - depth - k;
-            if (y >= 0 && !this.solid(x, y, z)) this.set(x, y, z, STONE);
-          }
+          if (layer === depth - 1 && rng() < 0.5) id = STONE;
+          this.setBlock(x, y, z, id);
         }
       }
     }
+
+    // A couple of stone drips under the keel make the silhouette feel mined.
+    for (let i = 0; i < (small ? 1 : 3); i++) {
+      const ax = cxp + Math.round((rng() - 0.5) * rx * 0.5);
+      const az = czp + Math.round((rng() - 0.5) * rz * 0.5);
+      const ground = this.surfaceY(ax, az, top);
+      if (ground === null) continue;
+      const len = 1 + Math.floor(rng() * 3);
+      for (let d = 1; d <= len; d++) this.setBlock(ax, ground - d, az, STONE);
+    }
   }
 
-  /** The topmost solid cell in a column, or -1 when the column is empty sky. */
-  surfaceY(x, z) {
-    if (x < 0 || z < 0 || x >= this.sx || z >= this.sz) return -1;
-    for (let y = this.sy - 1; y >= 0; y -= 1) if (this.solid(x, y, z)) return y;
-    return -1;
+  buildAncientTree(tree) {
+    const ground = this.surfaceY(tree.x, tree.z, 70);
+    if (ground === null) return;
+    const rng = makeRng(this.seed, 'ancient', tree.seed);
+    const base = ground + 1;
+    const height = tree.height;
+
+    for (let i = 0; i < height; i++) {
+      if (this.getBlock(tree.x, base + i, tree.z) === AIR) this.setBlock(tree.x, base + i, tree.z, WOOD);
+    }
+    // Two short roots flare the trunk base so it reads as a tree, not a post.
+    const roots = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+    for (const [ox, oz] of roots) {
+      if (rng() < 0.7 && this.getBlock(tree.x + ox, ground, tree.z + oz) === GRASS) {
+        this.setBlock(tree.x + ox, ground, tree.z + oz, WOOD);
+      }
+    }
+
+    const cy = base + height;
+    const radius = 2.5 + rng() * 0.7;
+    for (let dy = -2; dy <= 2; dy++) {
+      const rr = radius * Math.sqrt(Math.max(0.2, 1 - Math.abs(dy) / 3.1));
+      for (let dx = -Math.ceil(rr); dx <= Math.ceil(rr); dx++) {
+        for (let dz = -Math.ceil(rr); dz <= Math.ceil(rr); dz++) {
+          if (dx * dx + dz * dz > rr * rr) continue;
+          if (rng() < 0.12) continue;
+          const x = tree.x + dx;
+          const y = cy + dy;
+          const z = tree.z + dz;
+          if (this.getBlock(x, y, z) === AIR) this.setBlock(x, y, z, LEAF);
+        }
+      }
+    }
+    // A crown of bloom marks the ancients as living, harvestable wood.
+    for (let i = 0; i < 5; i++) {
+      const dx = randInt(rng, -2, 2);
+      const dz = randInt(rng, -2, 2);
+      const y = cy + randInt(rng, 0, 2);
+      if (this.getBlock(tree.x + dx, y, tree.z + dz) === LEAF) {
+        this.setBlock(tree.x + dx, y, tree.z + dz, BLOOM);
+      }
+    }
+    this.setBlock(tree.x, cy + 2, tree.z, BLOOM);
   }
 
-  /** The sunshards still standing. */
-  shardsLeft() {
-    return this.crystals.filter((c) => !c.taken).length;
+  buildShardPerch(shard) {
+    const { x, y, z } = shard;
+    // Clear a one-block pocket so the crystal is not buried.
+    this.setBlock(x, y, z, AIR);
+    const ground = this.surfaceY(x, z, y - 1);
+    if (ground !== null && y - ground <= 24) {
+      for (let yy = ground + 1; yy < y; yy++) {
+        if (this.getBlock(x, yy, z) === AIR) this.setBlock(x, yy, z, STONE);
+      }
+      this.setBlock(x, ground, z, STONE);
+    } else {
+      for (let dx = -1; dx <= 1; dx++) {
+        for (let dz = -1; dz <= 1; dz++) {
+          this.setBlock(x + dx, y - 1, z + dz, STONE);
+        }
+      }
+      this.setBlock(x, y - 2, z, STONE);
+      this.setBlock(x, y - 3, z, STONE);
+    }
+    this.setBlock(x, y, z, CRYSTAL);
   }
 
-  /**
-   * Voxel ray march (Amanatides and Woo): the first solid cell along a ray, with the face it was hit on.
-   * Returns null when the ray reaches maxDist through air.
-   */
-  raycast(origin, dir, maxDist) {
+  // --- raycast --------------------------------------------------------------
+
+  // Amanatides & Woo voxel traversal. Returns the first solid cell hit, the face
+  // normal to place against, and the distance.
+  raycast(origin, dir, maxDist = 6) {
     let x = Math.floor(origin.x);
     let y = Math.floor(origin.y);
     let z = Math.floor(origin.z);
-    const stepX = Math.sign(dir.x);
-    const stepY = Math.sign(dir.y);
-    const stepZ = Math.sign(dir.z);
-    const invX = stepX === 0 ? Infinity : 1 / Math.abs(dir.x);
-    const invY = stepY === 0 ? Infinity : 1 / Math.abs(dir.y);
-    const invZ = stepZ === 0 ? Infinity : 1 / Math.abs(dir.z);
-    let tMaxX = stepX === 0 ? Infinity : (stepX > 0 ? x + 1 - origin.x : origin.x - x) * invX;
-    let tMaxY = stepY === 0 ? Infinity : (stepY > 0 ? y + 1 - origin.y : origin.y - y) * invY;
-    let tMaxZ = stepZ === 0 ? Infinity : (stepZ > 0 ? z + 1 - origin.z : origin.z - z) * invZ;
+    const stepX = dir.x > 0 ? 1 : dir.x < 0 ? -1 : 0;
+    const stepY = dir.y > 0 ? 1 : dir.y < 0 ? -1 : 0;
+    const stepZ = dir.z > 0 ? 1 : dir.z < 0 ? -1 : 0;
+    const tDeltaX = stepX === 0 ? Infinity : Math.abs(1 / dir.x);
+    const tDeltaY = stepY === 0 ? Infinity : Math.abs(1 / dir.y);
+    const tDeltaZ = stepZ === 0 ? Infinity : Math.abs(1 / dir.z);
+    let tMaxX = stepX === 0 ? Infinity : (stepX > 0 ? x + 1 - origin.x : origin.x - x) * tDeltaX;
+    let tMaxY = stepY === 0 ? Infinity : (stepY > 0 ? y + 1 - origin.y : origin.y - y) * tDeltaY;
+    let tMaxZ = stepZ === 0 ? Infinity : (stepZ > 0 ? z + 1 - origin.z : origin.z - z) * tDeltaZ;
     let nx = 0;
     let ny = 0;
     let nz = 0;
     let t = 0;
 
-    if (this.solid(x, y, z)) return { x, y, z, block: this.get(x, y, z), nx, ny, nz, dist: 0 };
-
-    while (t <= maxDist) {
-      if (tMaxX < tMaxY && tMaxX < tMaxZ) {
-        x += stepX;
-        t = tMaxX;
-        tMaxX += invX;
-        nx = -stepX;
-        ny = 0;
-        nz = 0;
-      } else if (tMaxY < tMaxZ) {
-        y += stepY;
-        t = tMaxY;
-        tMaxY += invY;
-        nx = 0;
-        ny = -stepY;
-        nz = 0;
-      } else {
-        z += stepZ;
-        t = tMaxZ;
-        tMaxZ += invZ;
-        nx = 0;
-        ny = 0;
-        nz = -stepZ;
+    if (!isSolid(this.getBlock(x, y, z))) {
+      while (t <= maxDist) {
+        if (tMaxX < tMaxY && tMaxX < tMaxZ) {
+          x += stepX;
+          t = tMaxX;
+          tMaxX += tDeltaX;
+          nx = -stepX;
+          ny = 0;
+          nz = 0;
+        } else if (tMaxY < tMaxZ) {
+          y += stepY;
+          t = tMaxY;
+          tMaxY += tDeltaY;
+          nx = 0;
+          ny = -stepY;
+          nz = 0;
+        } else {
+          z += stepZ;
+          t = tMaxZ;
+          tMaxZ += tDeltaZ;
+          nx = 0;
+          ny = 0;
+          nz = -stepZ;
+        }
+        if (t > maxDist) return null;
+        if (isSolid(this.getBlock(x, y, z))) break;
       }
-      if (t > maxDist) break;
-      const block = this.get(x, y, z);
-      if (BLOCKS[block].solid) return { x, y, z, block, nx, ny, nz, dist: t };
     }
-    return null;
+    if (!isSolid(this.getBlock(x, y, z))) return null;
+    return {
+      x,
+      y,
+      z,
+      normal: { x: nx, y: ny, z: nz },
+      distance: t,
+      block: this.getBlock(x, y, z),
+    };
+  }
+
+  // True when a living block (wood, leaf, bloom) is close enough to grip.
+  livingNear(px, py, pz, radius = 1.05) {
+    const x0 = Math.floor(px - radius);
+    const x1 = Math.floor(px + radius);
+    const z0 = Math.floor(pz - radius);
+    const z1 = Math.floor(pz + radius);
+    const y0 = Math.floor(py + 0.2);
+    const y1 = Math.floor(py + GAME.playerHeight - 0.1);
+    for (let y = y0; y <= y1; y++) {
+      for (let x = x0; x <= x1; x++) {
+        for (let z = z0; z <= z1; z++) {
+          const id = this.getBlock(x, y, z);
+          if (BLOCKS[id] && BLOCKS[id].climbs) {
+            // Closer check against the cell's box so bare walls do not grip.
+            const cx = x + 0.5;
+            const cz = z + 0.5;
+            if (Math.abs(px - cx) < radius + 0.5 && Math.abs(pz - cz) < radius + 0.5) return true;
+          }
+        }
+      }
+    }
+    return false;
   }
 }
+
+export { CHUNK, MAX_Y };

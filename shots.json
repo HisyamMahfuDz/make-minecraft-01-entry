@@ -1,6 +1,22 @@
 [
-  { "name": "1-start.jpg", "query": "?shot=start&seed=7" },
-  { "name": "2-play.jpg", "query": "?shot=play&seed=7" },
-  { "name": "3-grow.jpg", "query": "?shot=grow&seed=7" },
-  { "name": "4-win.jpg", "query": "?shot=win&seed=7" }
+  {
+    "file": "screenshots/1-start.jpg",
+    "query": "?shot=start&seed=7",
+    "scene": "Title screen above Hearth Isle: Skybloom name, Play button, controls and the 12-sunshard goal."
+  },
+  {
+    "file": "screenshots/2-play.jpg",
+    "query": "?shot=play&seed=7",
+    "scene": "In-game HUD at 6/12 sunshards with a planted bloomtree nearly grown, pink bloom blocks out, island edge and distant isles."
+  },
+  {
+    "file": "screenshots/3-grow.jpg",
+    "query": "?shot=grow&seed=7",
+    "scene": "Mid-climb on a bloomtree beside a stone perch, looking up at a glowing sunshard with a pink bloom in the canopy."
+  },
+  {
+    "file": "screenshots/4-win.jpg",
+    "query": "?shot=win&seed=7",
+    "scene": "Win screen over the islands: score 8,079, time 5:12, 12/12 sunshards, and the Grow again button."
+  }
 ]

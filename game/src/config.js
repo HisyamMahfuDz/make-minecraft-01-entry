@@ -1,72 +1,99 @@
-// Skybloom's tuning numbers in one place: the world's size, the three sky islands and their
-// satellite islets, where the twelve sunshards stand, and how the player's body moves.
-
-/** The voxel grid, in blocks. x runs east, y up, z south. */
-export const WORLD = { sx: 96, sy: 64, sz: 96 };
-/** Chunks are meshed separately so breaking one block never rebuilds the whole sky. */
-export const CHUNK = 16;
+// Skybloom — tuning and world layout. Every number the game leans on lives here:
+// the sun timer, the sunshard goal, the three floating islands and where the
+// twelve sunshards hang, so the rest of the code can stay about behaviour.
 
 export const GAME = {
+  title: 'Skybloom',
   lives: 3,
   shardGoal: 12,
-  /** The sun sets after eight minutes. */
-  sunSeconds: 480,
-  /** Below this y the player has fallen out of the sky. */
-  voidY: -12,
-  reach: 6,
-  breakCooldown: 0.16,
-  placeCooldown: 0.16,
-  clickPickup: 1.9,
-};
-
-export const PLAYER = {
-  half: 0.32,
-  height: 1.8,
-  eye: 1.58,
-  walk: 6.0,
-  sprint: 8.6,
-  jump: 8.8,
+  sunSeconds: 8 * 60,
+  reach: 6.2,
+  voidY: -14,
+  startSeeds: 3,
   gravity: 26,
-  maxFall: 38,
-  climbSpeed: 3.7,
-  stepUp: 1.02,
-  sensitivity: 0.0021,
+  jumpSpeed: 8.6,
+  walkSpeed: 5.1,
+  climbSpeed: 3.6,
+  eyeHeight: 1.62,
+  playerHalf: 0.3,
+  playerHeight: 1.8,
+  pickupRadius: 1.25,
 };
 
-/** The home island, the middle terrace and the high crown, plus two small islets between them. */
+// The home island the player wakes up on. `top` is the y of its highest solid
+// block, so the player's feet start at top + 1.
 export const ISLANDS = [
-  { id: 'home', x: 28, y: 24, z: 56, rx: 12, rz: 11, salt: 11 },
-  { id: 'middle', x: 51, y: 33, z: 42, rx: 9, rz: 8, salt: 23 },
-  { id: 'high', x: 34, y: 44, z: 28, rx: 8, rz: 8, salt: 37 },
-  { id: 'islet-a', x: 40, y: 25, z: 54, rx: 3.5, rz: 3, salt: 53, islet: true },
-  { id: 'islet-b', x: 40, y: 38, z: 35, rx: 3.5, rz: 3, salt: 71, islet: true },
+  { id: 'hearth', name: 'Hearth Isle', x: 28, z: 56, top: 26, rx: 14, rz: 12, depth: 10, seed: 11 },
+  { id: 'crosswind', name: 'Crosswind', x: 52, z: 42, top: 34, rx: 10, rz: 9, depth: 8, seed: 23 },
+  { id: 'crown', name: 'Crown', x: 32, z: 26, top: 44, rx: 9.5, rz: 8, depth: 7, seed: 37 },
 ];
 
-/** A shard's footprint: centred on (x, z), standing `lift` blocks above the island's surface. */
-export const SHARDS = [
-  { island: 'home', x: 31, z: 59, lift: 1 },
-  { island: 'home', x: 23, z: 60, lift: 3 },
-  { island: 'home', x: 34, z: 50, lift: 5 },
-  { island: 'middle', x: 47, z: 39, lift: 1 },
-  { island: 'middle', x: 55, z: 45, lift: 4 },
-  { island: 'middle', x: 46, z: 46, lift: 6 },
-  { island: 'high', x: 36, z: 29, lift: 1 },
-  { island: 'high', x: 31, z: 25, lift: 3 },
-  { island: 'high', x: 38, z: 23, lift: 5 },
-  { island: 'high', x: 28, z: 30, lift: 7 },
-  { island: 'islet-a', x: 40, z: 54, lift: 1 },
-  { island: 'islet-b', x: 40, z: 35, lift: 1 },
+export const ISLETS = [
+  { id: 'west', name: 'West Shelf', x: 14, z: 40, top: 29, rx: 4.4, rz: 4, depth: 4, seed: 51 },
+  { id: 'east', name: 'East Perch', x: 60, z: 64, top: 30, rx: 4, rz: 3.4, depth: 4, seed: 67 },
+  { id: 'north', name: 'North Nub', x: 18, z: 22, top: 36, rx: 4, rz: 4, depth: 4, seed: 71 },
 ];
 
-/** Where the player wakes: the middle of the home island. */
-export const SPAWN = { x: 28.5, z: 56.5 };
+export const SPAWN = {
+  x: ISLANDS[0].x + 0.5,
+  y: ISLANDS[0].top + 1.02,
+  z: ISLANDS[0].z + 0.5,
+  yaw: -0.9,
+  pitch: 0.02,
+};
 
-/** How long a planted seed takes, and how tall the bloomwood it becomes. */
-export const GROWTH = { min: 22, max: 38, trunkMin: 8, trunkMax: 11 };
+// A sunshard sits in one block cell. If there is ground below it the world grows
+// a stone pillar up to it; over open sky it gets a small floating plinth.
+export const SUNSHARDS = [
+  { x: 20, y: 33, z: 50 },
+  { x: 35, y: 31, z: 62 },
+  { x: 16, y: 34, z: 62 },
+  { x: 47, y: 42, z: 38 },
+  { x: 58, y: 39, z: 46 },
+  { x: 52, y: 48, z: 41 },
+  { x: 27, y: 51, z: 22 },
+  { x: 38, y: 54, z: 28 },
+  { x: 33, y: 50, z: 20 },
+  { x: 40, y: 40, z: 50 },
+  { x: 42, y: 48, z: 34 },
+  { x: 16, y: 34, z: 38 },
+];
 
-/** Starting blocks in the six-slot pouch, keyed by block id. */
-export const START_BLOCKS = { 1: 10, 2: 16, 3: 20, 4: 8, 5: 6, 6: 6 };
-/** Seeds at the start of a run. */
-export const START_SEEDS = 4;
+// Ancient trees are part of the scenery: hand-built living wood the player can
+// climb from the very first minute, so the twist is legible before planting.
+export const ANCIENT_TREES = [
+  { x: 22, z: 58, height: 8, seed: 3 },
+  { x: 34, z: 52, height: 7, seed: 9 },
+  { x: 24, z: 63, height: 6, seed: 17 },
+  { x: 57, z: 38, height: 8, seed: 29 },
+  { x: 46, z: 45, height: 7, seed: 41 },
+  { x: 30, z: 30, height: 7, seed: 53 },
+];
 
-export const BEST_KEY = 'skybloom-best-score';
+export const GROWTH = {
+  minSeconds: 22,
+  maxSeconds: 38,
+  trunkMin: 6,
+  trunkMax: 9,
+  canopyRadius: 2.7,
+  saplingHeight: 1.1,
+};
+
+export const CLOUDS = {
+  count: 46,
+  minY: 5,
+  maxY: 18,
+  spread: 150,
+  drift: 0.45,
+};
+
+export const HOTBAR = [
+  { block: 'soil', label: 'Soil' },
+  { block: 'stone', label: 'Stone' },
+  { block: 'wood', label: 'Wood' },
+  { block: 'leaf', label: 'Leaf' },
+  { block: 'bloom', label: 'Bloom' },
+  { block: 'sand', label: 'Sand' },
+];
+
+export const START_INVENTORY = { soil: 12, stone: 18, wood: 6, leaf: 4, bloom: 0, sand: 4 };
