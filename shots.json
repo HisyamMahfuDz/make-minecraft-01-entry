@@ -2,21 +2,21 @@
   {
     "file": "screenshots/1-start.jpg",
     "query": "?shot=start&seed=7",
-    "scene": "Title screen above Hearth Isle: Skybloom name, Play button, controls and the 12-sunshard goal."
+    "scene": "Title screen over Hearth Isle: the Skybloom wordmark, Play button, the four-step how-to and the 12-sunshard goal, with three bloomtrees already flowering on the island and the drifted isles beyond."
   },
   {
     "file": "screenshots/2-play.jpg",
     "query": "?shot=play&seed=7",
-    "scene": "In-game HUD at 6/12 sunshards with a planted bloomtree nearly grown, pink bloom blocks out, island edge and distant isles."
+    "scene": "In-game first-person HUD at 6/12 sunshards and 4:37 of sunlight, standing on Hearth Isle beside a nearly grown bloomtree whose canopy has just reached a glowing sunshard, with a petal bloom pod, the island edge and Drift Isle behind."
   },
   {
     "file": "screenshots/3-grow.jpg",
     "query": "?shot=grow&seed=7",
-    "scene": "Mid-climb on a bloomtree beside a stone perch, looking up at a glowing sunshard with a pink bloom in the canopy."
+    "scene": "Climbing view on a fully grown bloomtree at 9/12 sunshards, looking up past the canopy to the sunshard its crown has grown into, with more shards trailing across the sky and Drift Isle below."
   },
   {
     "file": "screenshots/4-win.jpg",
     "query": "?shot=win&seed=7",
-    "scene": "Win screen over the islands: score 8,079, time 5:12, 12/12 sunshards, and the Grow again button."
+    "scene": "Win screen over the blooming home island: 'Skybloom in full', score 8,079, time 5:12, 12/12 sunshards and the Grow again button, framed by flowering bloomtrees and floating sunshards."
   }
 ]

@@ -1,5 +1,5 @@
-// Deterministic randomness: a small seeded generator plus smooth value noise, so
-// every island and every planted tree looks the same for a given seed.
+// Seeded randomness and smooth value noise. Every world is reproducible from the
+// seed in the URL, so screenshots and tests always look at the same islands.
 
 export function hashString(text) {
   let h = 2166136261 >>> 0;
@@ -7,11 +7,16 @@ export function hashString(text) {
     h ^= text.charCodeAt(i);
     h = Math.imul(h, 16777619);
   }
+  // a final avalanche so short strings still spread out
+  h ^= h >>> 15;
+  h = Math.imul(h, 2246822507);
+  h ^= h >>> 13;
   return h >>> 0;
 }
 
-export function mulberry32(seed) {
-  let a = seed >>> 0;
+// mulberry32: small, fast, and good enough for terrain and particle jitter.
+export function makeRng(seed) {
+  let a = (seed >>> 0) || 1;
   return function next() {
     a = (a + 0x6d2b79f5) >>> 0;
     let t = a;
@@ -21,45 +26,47 @@ export function mulberry32(seed) {
   };
 }
 
-export function makeRng(...parts) {
-  return mulberry32(hashString(parts.join(':')));
+export class Rng {
+  constructor(seed) {
+    this.seed = seed >>> 0;
+    this.next = makeRng(this.seed);
+  }
+  float(min = 0, max = 1) {
+    return min + this.next() * (max - min);
+  }
+  int(min, max) {
+    return min + Math.floor(this.next() * (max - min + 1));
+  }
+  chance(p) {
+    return this.next() < p;
+  }
+  pick(list) {
+    return list[Math.floor(this.next() * list.length)];
+  }
 }
 
-export function randInt(rng, min, max) {
-  return min + Math.floor(rng() * (max - min + 1));
+function hash2(x, y, seed) {
+  let h = seed >>> 0;
+  h = Math.imul(h ^ Math.imul(x | 0, 374761393), 668265263);
+  h = Math.imul(h ^ Math.imul(y | 0, 1274126177), 2246822519);
+  h ^= h >>> 13;
+  h = Math.imul(h, 1274126177);
+  h ^= h >>> 16;
+  return (h >>> 0) / 4294967296;
 }
 
-export function pick(rng, list) {
-  return list[Math.floor(rng() * list.length) % list.length];
-}
+const fade = (t) => t * t * (3 - 2 * t);
+const lerp = (a, b, t) => a + (b - a) * t;
 
-// Hash a block coordinate to 0..1. Used for per-block colour variation so the
-// world does not look like flat plastic.
-export function hash3(x, y, z) {
-  let h = Math.imul(x | 0, 374761393) ^ Math.imul(y | 0, 668265263) ^ Math.imul(z | 0, 2246822519);
-  h = Math.imul(h ^ (h >>> 13), 1274126177);
-  return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
-}
-
-function smooth(t) {
-  return t * t * (3 - 2 * t);
-}
-
-// Cheap 2D value noise. Two octaves are enough for island silhouettes.
-export function noise2(x, z, seed = 0) {
+// Smooth 2D value noise in [0,1]: enough for island outlines and surface rolls.
+export function valueNoise(x, y, seed) {
   const xi = Math.floor(x);
-  const zi = Math.floor(z);
-  const xf = smooth(x - xi);
-  const zf = smooth(z - zi);
-  const a = hash3(xi, seed, zi);
-  const b = hash3(xi + 1, seed, zi);
-  const c = hash3(xi, seed, zi + 1);
-  const d = hash3(xi + 1, seed, zi + 1);
-  const top = a + (b - a) * xf;
-  const bottom = c + (d - c) * xf;
-  return top + (bottom - top) * zf;
-}
-
-export function fbm2(x, z, seed = 0) {
-  return noise2(x, z, seed) * 0.65 + noise2(x * 2.13, z * 2.13, seed + 91) * 0.35;
+  const yi = Math.floor(y);
+  const xf = fade(x - xi);
+  const yf = fade(y - yi);
+  const a = hash2(xi, yi, seed);
+  const b = hash2(xi + 1, yi, seed);
+  const c = hash2(xi, yi + 1, seed);
+  const d = hash2(xi + 1, yi + 1, seed);
+  return lerp(lerp(a, b, xf), lerp(c, d, xf), yf);
 }
