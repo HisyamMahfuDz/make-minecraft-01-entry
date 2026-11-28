@@ -1,14 +1,17 @@
-// A tiny Chrome DevTools Protocol driver used by the local checks and screenshot
-// runs. Node 24 has a global WebSocket, so no dependencies are needed.
+// Minimal Chrome DevTools Protocol driver for the local Skybloom checks and
+// screenshot runs. Node 24 ships a global WebSocket, so this needs no deps.
 
 import { spawn } from 'node:child_process';
-import { rmSync } from 'node:fs';
+import { rmSync, writeFileSync } from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
 
 const CHROME = process.env.CHROME_BIN || 'google-chrome';
+const DEVTOOLS_POLL_ATTEMPTS = 80;
+const DEVTOOLS_POLL_MS = 100;
 
 export async function launch({ port = 9333, profile = '/tmp/skybloom-chrome', width = 1440, height = 900 } = {}) {
   rmSync(profile, { recursive: true, force: true });
+
   const args = [
     '--headless=new',
     '--no-sandbox',
@@ -26,7 +29,7 @@ export async function launch({ port = 9333, profile = '/tmp/skybloom-chrome', wi
   const child = spawn(CHROME, args, { stdio: 'ignore' });
 
   let version = null;
-  for (let i = 0; i < 80; i++) {
+  for (let attempt = 0; attempt < DEVTOOLS_POLL_ATTEMPTS; attempt++) {
     try {
       const res = await fetch(`http://127.0.0.1:${port}/json/version`);
       if (res.ok) {
@@ -34,15 +37,16 @@ export async function launch({ port = 9333, profile = '/tmp/skybloom-chrome', wi
         break;
       }
     } catch {
-      // chrome is still starting
+      // Chrome has not opened its debugging port yet.
     }
-    await delay(100);
+    await delay(DEVTOOLS_POLL_MS);
   }
-  if (!version) throw new Error('Chrome did not expose a debugging port');
+  if (!version) throw new Error(`Chrome did not expose a debugging port on 127.0.0.1:${port}`);
 
-  const list = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
-  const target = list.find((t) => t.type === 'page');
-  const session = await connect(target.webSocketDebuggerUrl);
+  const targets = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
+  const page = targets.find((t) => t.type === 'page');
+  if (!page?.webSocketDebuggerUrl) throw new Error('Chrome exposed no page target to debug');
+  const session = await connect(page.webSocketDebuggerUrl);
   return { child, session, port };
 }
 
@@ -52,6 +56,7 @@ function connect(url) {
     let nextId = 1;
     const pending = new Map();
     const listeners = new Set();
+
     socket.addEventListener('message', (event) => {
       const message = JSON.parse(event.data);
       if (message.id && pending.has(message.id)) {
@@ -63,6 +68,7 @@ function connect(url) {
       }
       for (const listener of listeners) listener(message);
     });
+
     socket.addEventListener('error', (err) => reject(err));
     socket.addEventListener('open', () => {
       resolve({
@@ -102,6 +108,7 @@ export async function openPage(session, url) {
       logs.push({ type: message.params.entry.level, text: message.params.entry.text });
     }
   });
+
   await session.send('Runtime.enable');
   await session.send('Log.enable');
   await session.send('Page.enable');
@@ -111,13 +118,13 @@ export async function openPage(session, url) {
 }
 
 export async function waitFor(session, expression, { timeout = 20000, interval = 120 } = {}) {
-  const start = Date.now();
-  while (Date.now() - start < timeout) {
+  const started = Date.now();
+  while (Date.now() - started < timeout) {
     const result = await session.send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true });
     if (result.result?.value) return result.result.value;
     await delay(interval);
   }
-  throw new Error(`Timed out waiting for: ${expression}`);
+  throw new Error(`Timed out after ${timeout}ms waiting for: ${expression}`);
 }
 
 export async function evaluate(session, expression) {
@@ -135,7 +142,6 @@ export async function evaluate(session, expression) {
 export async function screenshot(session, path, quality = 90) {
   await delay(250);
   const shot = await session.send('Page.captureScreenshot', { format: 'jpeg', quality, fromSurface: true });
-  const { writeFileSync } = await import('node:fs');
   writeFileSync(path, Buffer.from(shot.data, 'base64'));
 }
 
@@ -143,7 +149,7 @@ export async function close(browser) {
   try {
     browser.session.close();
   } catch {
-    // already gone
+    // The session is already gone.
   }
   browser.child.kill('SIGTERM');
   await delay(300);
